@@ -1,1 +1,407 @@
-# uwsp
+# CouplingQuagmire — Quagmire surface processes on underworld3
+
+`uwsp` rebuilds Quagmire's flow-routing surface (`TopoMesh` + `TriMesh` + `equation_systems`) on top of an
+underworld3 (development branch) mesh. It follows the structure of the original `surfaceprocessing.py`
+(`SurfaceProcesses` base class → `Quagmire` model) and completes it.
+
+- **No stripy.** The mesh comes from `uw.meshing` (gmsh). Cells, the neighbour graph, nodal areas and boundary
+  nodes are read from the mesh's DMPlex.
+- **UW3 functions where they exist.** MeshVariables for every field, an area-weighted nodal gradient (or
+  optionally `uw.systems.Projection`) for the slope,
+  `uw.systems.Diffusion` for hillslope diffusion, `uw.function.evaluate` for sympy expressions,
+  `uw.kdtree.KDTree` for the RBF neighbour cloud, and the plex helpers `closure_points`, `section_offsets`,
+  `fill_section`, `label_stratum_indices` from `underworld3.utilities`.
+- **UW3 style.** Fields are MeshVariables accessed through `.array[:, 0, 0]`, coordinates through
+  `var.coords` / `mesh.X`, results go into MeshVariables usable in sympy (`var.sym[0]`), private helpers start
+  with `_`, docstrings use NumPy/Sphinx style with `:math:`, and output goes through `uw.pprint`.
+- **Beyond Quagmire.**
+  - precipitation-driven erosion with deposition (goSPL / Husson et al. 2022);
+  - coupling to uw3 tectonics (box and sphere);
+  - spherical surfaces;
+  - six benchmarks against analytic solutions.
+- **New defaults (since 2026-11-16/18), chosen from the benchmarks.**
+  - steepest-descent receivers;
+  - an upwind bed slope in stream power;
+  - an IDA-style PETSc solve for upstream integrals.
+
+  Each change is listed under "Defaults changed by the benchmarks" below, with how to get Quagmire's behaviour back.
+- **Overview.** `docs/uwsp_summary.md` summarises the algorithms, benchmarks, examples and tests, with figures.
+
+```
+CouplingQuagmire/
+├── uwsp/
+│   ├── __init__.py
+│   ├── surfaceprocessing.py   # SurfaceProcesses, Quagmire
+│   ├── erosion_deposition.py  # ErosionDeposition
+│   ├── erosion_deposition_precipitation.py  # ErosionDepositionPrecipitation (goSPL / Husson et al. 2022)
+│   ├── plotting.py            # plot_fields, plot_global_fields, plot_globe, to_points
+│   ├── meshing.py             # meshes from points (Delaunay), surface output and reload helpers
+│   ├── dem.py                 # GeoTIFF reading / writing, global raster sampling
+│   ├── _topology.py           # DMPlex -> cells, edge graph, nodal area, boundary nodes; ntriw
+│   └── coupling/              # uw3 tectonics <-> surface processes: transfer, adapters, coupler
+├── data/                      # DEMs used by the examples (ETOPO1, GA 9s DEM of Tasmania, ...)
+├── docs/
+│   ├── uwsp_summary.md        # overview: algorithms, benchmarks, examples, tests, Quagmire vs uwsp (with figures)
+│   ├── Slope_rules_analysis.md   # why steepest receivers and the downstream slope are the defaults
+│   ├── IDA_vs_Quagmire.md     # Quagmire's cascade vs IDA; the KSP flow solver
+│   └── figures/               # receiver_rules.png (+ make_receiver_figure.py)
+├── scaling/                   # parallel scaling test of uwsp (timings CSV, figure script)
+├── examples/
+│   ├── Tutorial/              # UW3 versions of Quagmire's tutorials Ex2-Ex9 (+ Ex10-12, see below)
+│   ├── WorkedExamples/        # UW3 versions of Quagmire's WorkedExamples WEx1-WEx7 (see below)
+│   ├── Update/                # precipitation-driven erosion; the Australian monsoon
+│   ├── Coupling/              # uw3 Stokes coupled with uwsp: box and sphere (see below)
+│   ├── Benchmarks/            # B1-B6: routing, pit filling, catchments, surface processes, slope rules, flow solver
+│   ├── Ex2_uw3_TopoMesh.ipynb
+│   └── Ex3_uw3_SurfaceProcesses.ipynb
+└── tests/
+    ├── test_uwsp_flow_routing.py
+    ├── test_uwsp_precipitation.py
+    ├── test_coupling.py       # coupling tests A-H (+ coupling_cases.py, coupling_parallel_case.py)
+    └── test_benchmarks.py     # fast versions of examples/Benchmarks (B1-B6)
+```
+
+## Tutorial (UW3 versions of Quagmire's Ex2–Ex9)
+
+`examples/Tutorial/` follows Quagmire's `jupyterbook/Tutorial` (meson-build branch) notebook by notebook.
+The text is rewritten, k3d/lavavu views are replaced by matplotlib (`uwsp.plot_fields`), and meshes come from
+`uw.meshing`.
+
+| Notebook | Content | UW3 pieces used |
+|---|---|---|
+| Ex2-Topography-Meshes | dome with channels, slope, RBF smoothing at three widths | `Quagmire`, `slope` (Projection), `rbf_smoothing` |
+| Ex3-Surface-Process-Meshes | upstream integral, stream power, RBF vs streamwise smoothing, outflow analysis smooth vs rough | `upstream_integral`, `streamwise_smoothing`, `uw.function.evaluate` |
+| Ex4-Multiple-downhill-pathways | N = 1, 2, 3 routing, cost vs N, dense D^k cascade | `downhill_neighbours`, `downhillMat`, `cumulative_flow(return_iterations=True)` |
+| Ex5-PreprocessingSurfaces | pits and lakes, patch fill, swamp fill, fill depth | `low_points_local_patch_fill`, `low_points_swamp_fill` |
+| Ex6-Catchment-Analysis | swamp mountain, outflows, catchment labels and areas | `catchments()` |
+| Ex7-LinearDiffusion | half-space cooling vs erfc solution; 100× diffusivity inclusion with flux arrows | `uw.systems.Diffusion`, `evaluate_gradient` |
+| Ex7a-NonLinearDiffusion | slope-dependent hillslope diffusivity clipping a steep ridge to S_c | `uw.systems.Diffusion` with κ(∇h), `deform_topography` |
+| Ex8-ErosionDeposition | stream power; local-equilibrium, saltation-length and ξ–q laws | `upstream_integral`, `ErosionDeposition` |
+| Ex9-LandscapeEvolution | incision + hillslope diffusion time loop, optional output | `ErosionDeposition`, `uw.systems.Diffusion`, `mesh.write_timestep` |
+| Ex10-Manifold-Planet *(new)* | a made-up planet on both a `SphericalManifold` and a `SphericalShell` surface: sea level, rivers, pit filling, drainage basins, erosion + Laplace–Beltrami diffusion, moving results onto the shell | `Quagmire(..., base_level=0)`, `extract_surface`, `plot_global_fields`, `plot_globe` (needs `cartopy`, `pyvista`) |
+| Ex11-Earth-SphericalManifold *(new)* | the Earth (ETOPO1 from `data/`) on `SphericalManifold`: rivers, land pits, the ten largest drainage basins, landscape evolution, cartopy maps and pyvista globes | `sample_global_raster` (needs `rasterio`, `cartopy`, `pyvista`) |
+| Ex12-Earth-SphericalShell *(new)* | the same Earth workflow on the outer surface of a `SphericalShell`, and writing the surface fields onto the shell with `prolongate` + `write_timestep` | `extract_surface`, `prolongate` |
+
+Differences from the Quagmire notebooks:
+
+- **Ex7.** Quagmire's explicit, mask-based `DiffusionEquation` is replaced by the implicit finite-element
+  `uw.systems.Diffusion` (theta = 0.5) with named boundary conditions, so the inclusion case needs no tiny
+  timestep. The profiles match the erfc solution to 3e-3 at t = 0.01 and 2e-3 at t = 0.05. At t = 0.1 the
+  fixed base temperature makes the half-space solution inexact.
+- **Ex7a.** Quagmire's notebook repeats Ex7 under the non-linear title. This version implements the model it
+  describes (κ rising sharply above a critical slope). The maximum slope falls from 1.5 to about 1.03 against
+  S_c = 1.
+- **Ex8.** For the ξ–q law the deposition term divides by the water discharge Q_w, as in the equation.
+  Quagmire's notebook divided by the stream power.
+- **Ex6.** Catchments use `sp.catchments()` and always follow steepest descent, so they are unique for any
+  `downhill_neighbours`.
+- **Ex4.** Its cost section counts cascade iterations. With the KSP flow solver (the default since 2026-11-18),
+  pass `method="cascade"` to `cumulative_flow` to reproduce Quagmire's counts.
+- **Saved outputs.** Notebooks run before 2026-11-16 used Quagmire's rules (lowest receivers, nodal slope, cascade),
+  so re-running them now gives slightly different networks and erosion.
+- **Resolution.** The default cell sizes (0.04–0.05 on an R = 5 disc) are coarser than Quagmire's 0.01–0.02,
+  for speed. Lower `cell_size` at the top of each notebook for finer meshes.
+- **Run them from `examples/Tutorial/`.** Each notebook adds `../..` to `sys.path` to find `uwsp`.
+
+## Worked examples (UW3 versions of Quagmire's WEx1–WEx7)
+
+`examples/WorkedExamples/` follows Quagmire's `jupyterbook/WorkedExamples` (dev branch) notebook by notebook,
+on real elevation data from `data/`. See `examples/WorkedExamples/README.md` for the list, what changed and how
+long each takes. They rest on four additions to `uwsp`:
+
+- `mesh_from_points(x, y, bmask)` / `mesh_from_spherical_points(lon, lat, bmask)`: Delaunay meshes of point
+  clouds (Quagmire's `create_DMPlex_from_points` / `..._spherical_points`), with the `bmask == False` points as
+  the `Outflow` boundary, which `Quagmire` uses by default;
+- `interpolate_points` / `to_points`: data onto the mesh nodes and back onto the raster, by coordinates;
+- `read_geotiff` / `write_geotiff` (rasterio), `icosahedral_points`;
+- `uphill_propagation`, and `load_surface_mesh` / `read_surface_field` to reload a surface in 3-D.
+
+## Update: precipitation-driven erosion and the Australian monsoon
+
+`examples/Update/` adds `uwsp.ErosionDepositionPrecipitation`, the law of Husson et al. (2022, Eq. 1) and goSPL:
+erosion $\epsilon P^d (PA)^m S^n$, the deposition coefficient $G$ (Yuan et al. 2019), uplift, and averaging over
+seasons. It contains an Ex8-style tutorial (`Ex8P`) and a study of the monsoon's effect on Australia's erosion
+and sediment delivery (`Australia-Monsoon-Landscapes`); see `examples/Update/README.md`. Its quoted results
+were obtained with the old defaults (nodal slope, lowest receivers); re-run before comparing absolute rates.
+
+**Fix that affects earlier landscape-evolution loops:** `uw.systems.Diffusion` restarts from its own stored
+solution, so `hillslope.solve` after an erosion step undid the erosion. Use `sp.diffuse(hillslope, dt)`; the
+Tutorial Ex9–Ex12, `Ex3_uw3_SurfaceProcesses`, WEx7 and the scaling script now do. `sp.diffuse` carries the
+solver history across external changes, so second-order time stepping (`Diffusion(order=2)`, BDF2) stays
+second order (B4).
+
+## Coupling: uw3 tectonics with surface processes
+
+`uwsp.coupling` is step 1 of the coupling plan (`Coupling_uw3_tectonics_surface_processes.md`).
+
+- **Coupling scheme.** A staggered coupling in which the surface-process model owns a separate, finer, Eulerian surface. The Stokes velocity is averaged over the coupling interval. The topography is advected semi-Lagrangian and uplifted, then eroded and deposited by uwsp, and fed back to uw3. The feedback is either a sticky-air material swap or ALE (top of the mesh moved to the surface).
+- **Geometry.** Box and sphere.
+- **Parallel.** All transfers are partition-independent.
+- **External codes.** goSPL and Badlands adapters only check the import for now.
+- **Examples and tests.** `examples/Coupling/` has a 3-D box and a spherical shell. `tests/test_coupling.py` covers tests A–H, including parallel invariance on 1, 2 and 4 ranks.
+- **See also.** `examples/Coupling/README.md` explains the pieces and the known limitations.
+
+## Quick start
+
+```python
+import sys; sys.path.insert(0, "path/to/CouplingQuagmire")
+import sympy, underworld3 as uw
+from uwsp import Quagmire, ErosionDepositionPrecipitation
+
+mesh = uw.meshing.Annulus(radiusOuter=7.0, radiusInner=0.0, cellSize=0.2)
+sp = Quagmire(mesh, downhill_neighbours=2)          # steepest receivers, KSP flow solver (defaults)
+
+x, y = mesh.X
+sp.set_topography(sympy.exp(-0.025 * (x**2 + y**2) ** 2) + 0.5 * (1 - 0.2 * sympy.sqrt(x**2 + y**2)))
+
+Q = sp.upstream_integral(sp.topography.sym[0] ** 2, name="Q")      # MeshVariable
+stream_power = Q.sym[0] ** 2 * sp.slope.sym[0] * sp.mask.sym[0]    # sympy expression
+smooth = sp.streamwise_smoothing(stream_power)                     # MeshVariable
+
+# stream-power erosion (downstream bed slope by default) + hillslope diffusion
+erosion = ErosionDepositionPrecipitation(sp, precipitation=1.0, m=0.5, n=1.0, d=0.0, erodibility=1.0e-3, G=1.0)
+hillslope = uw.systems.Diffusion(mesh, sp.topography)
+hillslope.constitutive_model = uw.constitutive_models.DiffusionModel
+hillslope.constitutive_model.Parameters.diffusivity = 1.0e-3
+for step in range(10):
+    dt = 0.5 * erosion.estimate_dt()
+    erosion.solve(timestep=dt)            # mid-point step of U - E + D, rebuilds the network
+    sp.diffuse(hillslope, dt)             # NOT hillslope.solve(): see "Update" above
+```
+
+To reproduce the original Quagmire choices:
+
+```python
+sp = Quagmire(mesh, downhill_neighbours=2, neighbour_rule="height", flow_solver="cascade")
+erosion = ErosionDepositionPrecipitation(sp, ..., slope="nodal")
+```
+
+## Quagmire → uwsp
+
+| Quagmire | uwsp / underworld3 |
+|---|---|
+| `meshtools.elliptical_mesh`, `create_DMPlex*` (stripy) | `uw.meshing.Annulus`, `UnstructuredSimplexBox`, ... |
+| `create_DMPlex_from_points(x, y, bmask)` | `uwsp.mesh_from_points(x, y, bmask)` (scipy Delaunay) |
+| `create_DMPlex_from_spherical_points(lon, lat, bmask)` | `uwsp.mesh_from_spherical_points(lon, lat, bmask)` |
+| `create_DMDA(...)` | `uw.meshing.StructuredQuadBox(...)` |
+| `QuagMesh(DM, downhill_neighbours=N)` | `Quagmire(mesh, downhill_neighbours=N, outflow_boundaries=None, base_level=None, neighbour_rule="slope", flow_solver="ksp")` |
+| receivers: the N lowest neighbours | `neighbour_rule="slope"` (default): the N steepest; `"height"`: Quagmire's lowest |
+| `sTriMesh` (spherical, stripy) | `Quagmire` on a 2-manifold mesh: `SphericalManifold` or `shell.extract_surface("Upper")` |
+| `mesh.tri.simplices`, `mesh.coords` | `sp.simplices`, `sp.topography.coords` |
+| `mesh.natural_neighbours[i]`, `node_neighbours(i)` | `sp.node_neighbours(i)` |
+| `_fortran.ntriw`, `mesh.area`, `pointwise_area` | `uwsp.ntriw`, `sp.nodal_area` |
+| `mesh.bmask`, `mesh.mask` | `sp.mask` (1 interior, 0 outflow boundary) |
+| `with mesh.deform_topography(): mesh.topography.data = h` | `sp.set_topography(expr)` or `with sp.deform_topography(): ...` |
+| `mesh.slope` (stripy spline gradient) | `sp.slope`: length of the area-weighted nodal gradient (`slope_method="nodal"`, default) or an L2 projection of `|∇h|` (`"projection"`) |
+| — | `sp.downstream_slope(kind="steepest")`: upwind bed slope (drop to the steepest receiver / distance) |
+| `mesh.upstream_area` | `sp.upstream_area` |
+| `upstream_integral_fn(fn)` | `sp.upstream_integral(fn)` |
+| `cumulative_flow(array)` (cascade $\sum_n \mathbf D^n \mathbf v$) | `sp.cumulative_flow(array)` (graph arrays): PETSc KSP on $(\mathbf I-\mathbf D)\mathbf a=\mathbf v$, warm-started; `method="cascade"` for Quagmire's loop |
+| `downhill/uphill/streamwise_smoothing_fn(fn)` | `sp.downhill_smoothing`, `sp.uphill_smoothing`, `sp.streamwise_smoothing` |
+| `build_rbf_smoother(d, i).smooth_fn(fn)` | `sp.rbf_smoothing(fn, delta=d, iterations=i)` |
+| `identify_low_points`, `identify_global_low_points`, `identify_outflow_points`, `identify_flat_spots` | same names |
+| `low_points_local_patch_fill`, `low_points_local_flood_fill`, `low_points_swamp_fill` | same names |
+| `uphill_propagation(outflows, ids)` for catchments | `sp.catchments(include_low_points=False)`, or `sp.uphill_propagation(points, values)` |
+| k3d / lavavu views | `uwsp.plot_fields(sp, {title: field})` (matplotlib) |
+| `quagmire.function` lazy functions, `fn.evaluate(mesh)` | sympy expressions of MeshVariables, `uw.function.evaluate` |
+| `equation_systems.DiffusionEquation` | `uw.systems.Diffusion` on `sp.topography` |
+| `equation_systems.ErosionDepositionEquation` (nodal slope) | `uwsp.ErosionDeposition(..., slope="downstream")`; `slope="nodal"` for Quagmire's |
+| goSPL / Husson et al. (2022) $\epsilon P^d (PA)^m S^n$, `G` | `uwsp.ErosionDepositionPrecipitation` |
+| `with mesh.deform_topography(): diffusion` | `sp.diffuse(hillslope, dt)` |
+| `quagmire.scaling` | `uw.scaling` |
+| mesh/field HDF5 save | `mesh.write_timestep(...)` |
+
+Changes from the previous `surfaceprocessing.py`: `_init_model()` runs in the constructor (you no longer call it
+yourself); `sp._mesh.data` → `mesh.X.coords` / `sp.topography.coords`; `sp._ltri` → `sp.simplices`;
+`sp._area` → `sp.nodal_area`; `sp.solver_slope` runs automatically on every topography change.
+
+Not ported: `PixMesh`, `sTriMesh` (spherical surface), most of `meshtools`, `tools.io` / `cloud`, `generate_xdmf`,
+`build_cumulative_downhill_matrix` and `backfill_points` (their Quagmire versions do not run).
+
+## How it works
+
+The node graph lives on a clone of `mesh.dm` with its own P1 section. In parallel that clone gets one layer of
+cell overlap so that every owned node sees all its neighbours, as Quagmire's own DMs did. Results are copied between that graph and the P1 MeshVariables by matching node coordinates.
+
+**Downhill matrix and smoothing.** These are Quagmire's code: each node sends its water to `downhill_neighbours`
+receivers, with weights $\propto S^{1/2}$. Ghost rows are dropped through the row local-to-global map, because
+current PETSc no longer marks ghosts with negative indices.
+
+**Upstream integrals.** They solve $(\mathbf I - \mathbf D)\mathbf a = \mathbf v$ with a PETSc KSP:
+
+- Richardson with block-Jacobi ILU(0); options prefix `uwsp_flow_`.
+- The operator $\mathbf I - \mathbf D$ is rebuilt whenever the network changes, by MatAXPY onto a preallocated
+  identity.
+- Each quantity is warm-started from its previous solution. Warm-start keys are the same on every rank.
+- The solve falls back to Quagmire's cascade if it does not converge.
+- `sp.flow_stats` counts solves, iterations and fallbacks.
+
+The method is IDA (Richardson et al. 2014); see `docs/IDA_vs_Quagmire.md`.
+
+## Benchmarks against analytic solutions
+
+`examples/Benchmarks/` tests the core algorithms against closed-form answers:
+
+- **B1, flow accumulation:** plane, divergent cone and convergent bowl.
+- **B1.2, downhill neighbours:** SFD against MFD routing, with figures in the style of Quagmire and goSPL, analytic wedge catchments, and a 100 kyr landscape-evolution comparison.
+- **B2, pit filling:** analytic lake levels, areas and volumes.
+- **B3, catchments:** straight ridges and Voronoi divides.
+- **B4, surface processes:** slope, diffusion, kinematic wave, the steady-state slope–area law, and Yuan deposition.
+- **B5, slope choices:** nodal against downstream slope, and lowest against steepest receivers: accuracy, stability and the steady state.
+- **B6, flow solver:** the IDA-style KSP solve against Quagmire's cascade for upstream integrals: agreement, cost against mesh size, and a landscape-evolution run on 1 and 2 ranks.
+
+### Defaults changed by the benchmarks
+
+The benchmarks led to these changes in uwsp:
+
+- **Steepest-descent receivers.** `Quagmire(..., neighbour_rule="slope")` is now the **default**. Use `"height"` for Quagmire's lowest-neighbour rule.
+- **Upwind slope.** `ErosionDeposition` and `ErosionDepositionPrecipitation(..., slope="downstream")` are now the **default**. The bed slope to the steepest receiver comes from `sp.downstream_slope()`. Use `slope="nodal"` for Quagmire's `sp.slope`, which makes explicit stream power unstable (B4, B5).
+- **Flow solver** (2026-11-18). `Quagmire(..., flow_solver="ksp")` is now the **default**. `cumulative_flow` solves $(\mathbf I - \mathbf D)\mathbf a = \mathbf v$ with PETSc (Richardson + block-Jacobi ILU(0), warm-started) instead of Quagmire's cascade, which stays available as `"cascade"`. Same results, 4–9× faster per solve (B6).
+- **Diffusion history.** `sp.diffuse` no longer resets the solver history, so `Diffusion(order=2)` stays second order in time.
+
+Notebooks run before 2026-11-16 used Quagmire's rules, so their saved outputs will differ. Calibrated
+erodibilities (e.g. Husson et al. 2022) should be re-checked: the nodal slope of an incised channel is about twice
+its bed slope (B5).
+
+**Background notes.**
+
+- `docs/uwsp_summary.md`: the overview, with tables and figures from the examples, tests and benchmarks.
+  It includes `docs/figures/receiver_rules.png`, which shows the lowest and the steepest receiver rules side by side.
+- `docs/Slope_rules_analysis.md`: why slope-based rules were chosen, with the evidence from the benchmarks.
+- `docs/IDA_vs_Quagmire.md`: Quagmire's flow cascade compared with IDA (Richardson et al. 2014), measured in uwsp.
+
+See `examples/Benchmarks/README.md` for the results.
+
+## Verification
+
+All checks were run against underworld3 `development` (commit fc67b65, 2026-10-29) with conda-forge PETSc 3.25.
+
+**Tests** (`pytest tests/`, also `mpiexec -n 2`): 57 pass in serial, and 53 pass plus 4 serial-only skips on
+2 ranks (2026-11-18, with the new defaults; including the coupling and benchmark tests). Each test checks a
+closed-form or conservation baseline:
+
+- nodal areas sum to the polygon area and match `ntriw`;
+- the node graph is exactly the cell edge set;
+- on a tilted plane all upstream area leaves through the low edge (N = 1, 2, 3);
+- in a bowl all area drains to the single pit;
+- upstream integrals are linear;
+- RBF smoothing reproduces constants, and uphill smoothing preserves the mean;
+- swamp fill removes every pit and never lowers the surface;
+- stream power matches the law computed by hand (both slopes), $P^d$ scaling, Yuan sediment conservation, wet-season scaling;
+- coupling tests A–H: transfers, partition independence on 1, 2 and 4 ranks, volume budgets, sticky air and ALE;
+- fast benchmark checks:
+  - steepest receivers and the downstream slope on a plane;
+  - the crater spill level;
+  - the Yuan ratio $D/E = G/(1+G)$;
+  - BDF2 order through `sp.diffuse`;
+  - the kinematic wave;
+  - drainage fractions;
+  - the defaults;
+  - KSP = cascade.
+
+**Against the original Quagmire.** Both codes were run on the same points, and the triangulation was identical.
+
+- With the same neighbour graph, upstream area, upstream integrals and the smoothing operators agree to 1e-7
+  relative. The only remaining difference is Quagmire's float32 coordinates.
+- This comparison was made with Quagmire's rules, `neighbour_rule="height"`.
+- The KSP flow solver reproduces the cascade to 1e-11 or better (B6).
+
+**Parallel.** Upstream area and upstream integrals on 2 and 3 ranks match serial to 1e-16. RBF smoothing
+differs by about 5e-6, because the 25-point cloud is cut at partition seams. Quagmire has the same limitation.
+
+## Findings in the original Quagmire
+
+1. **Wrong neighbours on boundary nodes.** `TriMesh.construct_natural_neighbour_cloud` builds the wrong
+   neighbour list for every convex-hull node. It pairs consecutive entries of stripy's `lst`, and on the hull
+   the wrap-around pair is not an edge. Each hull node gains a spurious neighbour two nodes along the boundary
+   and loses its true boundary neighbour. In the Ex2 test (R = 5) this moved the outflow from 10 nodes to 22
+   and changed the maximum upstream area by 27–55% (N = 1–3). `uwsp` reads the true edges from the plex.
+2. **Fixed in the port:**
+   - `cumulative_flow` never stops on an all-zero input (`<` tolerance 0).
+   - `low_points_local_flood_fill` uses an undefined `i`.
+   - Patch fill divides by zero when there are no pits.
+   - `_uphill_smoothing` returns a PETSc Vec in serial.
+   - `ErosionDepositionEquation.time_integration` calls `erosion_deposition_local_equilibrium()` without its
+     efficiency, and does not rebuild the network at the half step.
+   - `low_points_swamp_fill` starts the fill heights at 0 and takes `max(height, fill)`, which lifts every
+     node below 0 (the whole sea) to 0. With a sea level (`base_level`) below 0 the lifted sea then stops
+     being an outflow, and the filling never converges (WEx1b stalled at 55 pits). `uwsp` starts from
+     `-inf`.
+3. **Ported unchanged, check before use** (marked `TODO(DESIGN)` where relevant):
+   - The local-equilibrium law sets the deposition *rate* to `∫up ε dA`, which is a rate times an area, so the
+     scheme is not mass conserving.
+   - The transport-limited law has no test or example in Quagmire.
+4. **Found with the benchmarks** (now changed by default; see above):
+   - Lowest-neighbour receivers make flow paths zig-zag on unstructured meshes and spiral on ring meshes, which
+     moves divides. The steepest rule cuts catchment misclassification by about 3× (B3, B1.2, B5).
+   - Explicit stream power with the centred nodal slope is unstable at every Courant number on a jittered mesh
+     (B5).
+   - The cascade needs one mat-vec per hop of the longest river; a preconditioned solve needs far fewer (B6).
+
+## Notes
+
+- **One `Quagmire` per mesh.** Its variables (`h`, `slope`, ...) are named per mesh, so for two surfaces use
+  two meshes (see Ex3).
+- **Mesh types.** Works on 2D triangle and quad meshes, and on 2-manifolds in 3-D (see below). On quads the
+  neighbours are the 4 edge neighbours, without diagonals.
+- **Two slopes.** `sp.slope` (below) is the best estimate of $|\nabla h|$, for maps and diagnostics.
+  `sp.downstream_slope()` is the upwind bed slope that stream power uses by default. It is a few percent below
+  $|\nabla h|$, but stable in explicit time steps (B5).
+- **Slope.** By default `sp.slope` is the length of the area-weighted average of the cell gradients at each
+  node (a lumped L2 projection, no solve), as Quagmire's nodal gradient. `Quagmire(..., slope_method="projection")`
+  keeps the consistent L2 projection with `uw.systems.Projection`, which costs one linear solve per topography
+  change (over a minute per change on a 100 000-node mesh, which made the pit-filling loops impractical).
+- **Expressions at the nodes.** `upstream_integral`, `set_topography`, ... evaluate a sympy expression of the
+  coordinates and P1 scalar variables by lambdifying it over the nodal arrays (no JIT, no point location); any
+  other expression goes through `uw.function.evaluate`.
+- **underworld3 issues met** (worked around in `uwsp`, marked `TODO(BUG)`):
+  - `uw.discretisation.Mesh("<name>.mesh.00000.h5")` reloads a surface in 3-D with two coordinates →
+    `uwsp.load_surface_mesh`;
+  - `MeshVariable.read_timestep` reshapes saved coordinates with `mesh.dim`, failing on a surface in 3-D →
+    `uwsp.read_surface_field`;
+  - `uw.systems.Diffusion.solve` starts from the solution it stored after its previous solve, not from the
+    current values of its unknown, so changes made in between are lost → `sp.diffuse(solver, dt)`, which
+    shifts all history levels by the external change (so BDF2 keeps its order); `order=1` is backward Euler
+    whatever `theta` is;
+  - `write_timestep` keeps an existing `<name>.mesh.00000.h5` unless `meshUpdates=True`, so a re-run at a new
+    resolution pairs new fields with the old mesh (the examples pass `meshUpdates=True`);
+  - on surfaces in 3-D, PETSc's `DMPlexComputeGeometryFVM` may print "Direction for face ... could not be
+    fixed" while the mesh is built. The message is harmless (it orients edges using two of the three
+    coordinates); `uwsp.icosahedral_points` rotates its points so it does not appear there.
+
+## Manifold (curved-surface) meshes
+
+`Quagmire` accepts any mesh with topological dimension 2, including a surface embedded in 3-D (`cdim = 3`):
+`uw.meshing.SphericalManifold`, or the surface of a volume mesh from `shell.extract_surface("Upper")`.
+
+- **Geometry.** The node graph, nodal areas and routing come from the plex as before. Distances between
+  neighbours are chord lengths in 3-D. `sp.slope` is the surface gradient: on a manifold UW3's gradient has
+  `cdim` components tangent to the surface, so the nodal gradient (and the optional projection) is tangent too.
+- **Sea level instead of a boundary.** A closed surface has no boundary. `base_level` makes every node at or
+  below it a sink: water stops there, `sp.mask` is 0 (no erosion), and low points are counted only above it.
+  It is re-applied after every topography change, so the coastline moves with the surface. It also works on
+  flat meshes.
+- **Surfaces from `extract_surface`.** These inherit the parent's boundary label on their cells. `uwsp` counts
+  only the surface's own edges as boundary, so a closed shell surface has none.
+- **Diffusion.** `uw.systems.Diffusion` on `sp.topography` is Laplace–Beltrami diffusion on the manifold. On
+  the unit sphere, z decays as exp(−2κt) (checked here: 0.9803 against 0.9802 after one step).
+- **Real topography.** `uwsp.sample_global_raster(path, lon, lat, resolution)` averages a global GeoTIFF (e.g. ETOPO1) to about the mesh spacing with `rasterio` and interpolates it at the nodes; `uwsp.lonlat(coords)` gives node longitudes and latitudes.
+- **3-D views.** `plot_globe(sp, field, exaggeration=...)` draws a field on the globe with pyvista and smooth shading; `surface_to_pyvista(sp, fields).save("earth.vtp")` writes a file ParaView shows smoothly.
+- **Maps.** `plot_global_fields` draws cartopy maps (Robinson by default, coastlines, graticule). `plot_fields` draws a plain longitude–latitude map (`uwsp.map_coordinates`).
+  Triangles crossing the 180° meridian and some around the poles are left out.
+- **Tests:**
+  - nodal areas equal the summed cell areas;
+  - `h = z` with sea level 0 drains all area into the southern sea with no land pits;
+  - the slope matches |∇ₛz| = sin θ to O(h);
+  - an extracted shell surface has no boundary nodes.
+
+  The same tests pass on 2 ranks.
+- **Open items.**
+  - Hybrid IDA: a flow-ordered local solve, so the KSP needs no iterations inside a rank.
+  - The KSP for the Yuan sediment-flux sweep.
+  - Building very large point-cloud surfaces in parallel is slow: 258k nodes take more than 5 min on 2 ranks (B6).
+- **Not done.** Ocean physics, and deposition in the sea: water and sediment simply stop at the coast.
+- **stripy with NumPy 2.** The PyPI `stripy==2.3.3` sdist still fails with
+  `numpy.core.multiarray failed to import`, even when rebuilt from source. The GitHub version (2.3.4,
+  `pip install --no-build-isolation git+https://github.com/underworldcode/stripy`) builds and runs on
+  NumPy 2. `uwsp` itself does not need stripy.

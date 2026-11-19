@@ -1,0 +1,1292 @@
+r"""Surface processes on an underworld3 mesh: Quagmire flow routing rebuilt for UW3.
+
+Quagmire (Moresi, Mather, Beucher; https://github.com/underworldcode/quagmire)
+routes water and sediment down a topographic surface :math:`h(x, y)` using a
+sparse *downhill matrix* :math:`\mathbf{D}` built on the node graph of a mesh.
+This module rebuilds that machinery on top of an underworld3 mesh:
+
+* the mesh comes from :mod:`underworld3.meshing` (gmsh), not from stripy;
+* the node graph, cell table, nodal areas and boundary nodes are read from the
+  mesh's DMPlex (see :mod:`uwsp._topology`);
+* fields are :class:`underworld3.discretisation.MeshVariable` objects, so every
+  result can be used directly in sympy expressions (``var.sym``), in
+  :func:`underworld3.function.evaluate`, and in underworld3 solvers;
+* the slope :math:`|\nabla h|` is a lumped (area-weighted) nodal gradient, or
+  optionally an L2 projection (:class:`underworld3.systems.Projection`), and hillslope diffusion is
+  :class:`underworld3.systems.Diffusion` acting on ``topography`` directly.
+
+Flow routing
+------------
+
+Each node :math:`i` sends its flux to its :math:`N` lowest edge neighbours
+:math:`d_k(i)` (``downhill_neighbours``), weighted by the square root of the
+slope towards each,
+
+.. math::
+
+    w_{ik} = \frac{\sqrt{s_{ik}}}{\sum_k \sqrt{s_{ik}}}, \qquad
+    s_{ik} = \frac{|h_i - h_{d_k(i)}|}{|\mathbf{x}_i - \mathbf{x}_{d_k(i)}|},
+
+so that :math:`D_{d_k(i),\,i} = w_{ik}`. A node with no lower neighbour (a pit,
+or an outflow node on the boundary) has an empty column. The upstream integral
+of a field :math:`f` is the sum of the downhill cascade
+
+.. math::
+
+    \int_{\mathrm{up}} f \, dA \approx \sum_{n \ge 0} \mathbf{D}^n (f A),
+
+where :math:`A` is the lumped nodal area. With :math:`f = 1` this is the
+upstream (drainage) area.
+
+Reference: Quagmire, Copyright 2016-2020 Louis Moresi, Ben Mather, Romain
+Beucher (LGPL-3.0). UW3 version: Neng Lu, ANU.
+"""
+
+import abc
+from contextlib import contextmanager
+from time import perf_counter
+
+import numpy as np
+import sympy
+from petsc4py import PETSc
+from mpi4py import MPI
+
+import underworld3 as uw
+
+
+from . import _topology
+
+
+class SurfaceProcesses(abc.ABC):
+    """Base class for a surface-process model attached to an underworld3 mesh."""
+
+    def __init__(self, mesh):
+        self._mesh = mesh
+
+    @property
+    def mesh(self):
+        """The underworld3 mesh that carries the surface."""
+        return self._mesh
+
+    @abc.abstractmethod
+    def _init_model(self):
+        """Create the model's variables and data structures."""
+
+
+class Quagmire(SurfaceProcesses):
+    r"""Flow routing, upstream integrals and pit handling on a 2D underworld3 mesh.
+
+    Parameters
+    ----------
+    mesh : underworld3.discretisation.Mesh
+        A surface mesh (``dim=2``): a flat 2D mesh (triangles or
+        quadrilaterals), for example from
+        :func:`underworld3.meshing.UnstructuredSimplexBox` or
+        :func:`underworld3.meshing.Annulus`, or a 2-manifold in 3-D
+        (``cdim=3``) such as :func:`underworld3.meshing.SphericalManifold` or
+        ``shell.extract_surface("Upper")``. On a manifold the slope is the
+        surface gradient and distances are straight-line (chord) distances
+        between neighbouring nodes.
+    downhill_neighbours : int, default=2
+        Number :math:`N` of lowest neighbours that share each node's flux.
+        ``1`` is classic steepest-descent (D8-like) routing.
+    outflow_boundaries : sequence of str, optional
+        Names of the mesh boundaries (``mesh.boundaries``) through which water
+        and sediment may leave. Default: the ``Outflow`` boundary of a mesh
+        built from points (:func:`uwsp.mesh_from_points`), otherwise every
+        external boundary. Nodes on the
+        remaining boundaries are treated as interior, so a pit there is a low
+        point rather than an outflow. A closed surface (``SphericalManifold``)
+        has no boundary; use ``base_level`` there.
+    base_level : float, optional
+        Sea level. Nodes at or below it are outflow (sink) nodes, like the
+        outflow boundary: water reaching the sea leaves the river network and
+        there is no erosion there. Re-applied after every topography change.
+    slope_method : {"nodal", "projection"}, default="nodal"
+        How ``slope`` is computed after each topography change. ``"nodal"``:
+        the length of the area-weighted average of the cell gradients at each
+        node (a lumped-mass projection, no solve; Quagmire's nodal gradient).
+        ``"projection"``: an L2 projection of :math:`|\nabla h|` with
+        :class:`underworld3.systems.Projection` (consistent mass, one linear
+        solve per rebuild; slow on large meshes).
+    neighbour_rule : {"slope", "height"}, default="slope"
+        How the ``downhill_neighbours`` receivers of each node are chosen.
+        ``"slope"`` (default): the steepest neighbours, by height drop /
+        distance (steepest descent, D8-like). ``"height"``: the lowest
+        neighbours, as in the original Quagmire; on an unstructured mesh a
+        longer edge can win over the steepest direction, so flow paths
+        zig-zag, spiral on ring meshes and misplace divides
+        (examples/Benchmarks/B1, B1.2, B3, B5). Pass ``"height"`` to reproduce
+        Quagmire.
+    verbose : bool, default=False
+        Report timings of each rebuild.
+    flow_solver : {"ksp", "cascade"}, default="ksp"
+        How :meth:`cumulative_flow` solves :math:`(\mathbf I - \mathbf D)\,\mathbf a = \mathbf v`.
+        ``"ksp"``: a preconditioned PETSc solve (Richardson + block-Jacobi
+        ILU(0), as in IDA, Richardson et al. 2014), warm-started from the
+        previous result of the same quantity; falls back to the cascade if it
+        does not converge. ``"cascade"``: Quagmire's series
+        :math:`\sum_n \mathbf D^n \mathbf v`, one mat-vec per hop of the longest
+        flow path. Same result (examples/Benchmarks/B6, docs/IDA_vs_Quagmire.md).
+        The KSP can be tuned with PETSc options under the prefix ``uwsp_flow_``
+        (e.g. ``-uwsp_flow_ksp_type gmres``). Set ``sp.flow_warm_start = False``
+        to start every solve from zero; ``sp.flow_stats`` counts solves,
+        iterations and cascade fallbacks.
+
+    Attributes
+    ----------
+    topography : MeshVariable
+        Height :math:`h` (P1). Change it inside :meth:`deform_topography` (or with
+        :meth:`set_topography`) so that the flow network is rebuilt.
+    slope : MeshVariable
+        :math:`|\nabla h|`, recomputed after each topography change (see ``slope_method``).
+    upstream_area : MeshVariable
+        Drainage area, the upstream integral of 1.
+    nodal_area : MeshVariable
+        Lumped nodal area :math:`A_i` (Quagmire's ``pointwise_area``).
+    mask : MeshVariable
+        1 on interior nodes, 0 on outflow-boundary nodes.
+
+    Examples
+    --------
+    >>> mesh = uw.meshing.Annulus(radiusOuter=7.0, radiusInner=0.0, cellSize=0.2)
+    >>> sp = Quagmire(mesh, downhill_neighbours=2)
+    >>> x, y = mesh.X
+    >>> sp.set_topography(sympy.exp(-0.025 * (x**2 + y**2) ** 2))
+    >>> Q = sp.upstream_integral(sp.topography.sym[0] ** 2, name="Q")
+    >>> stream_power = Q.sym[0] ** 2 * sp.slope.sym[0] * sp.mask.sym[0]
+    """
+
+    def __init__(self, mesh, downhill_neighbours=2, outflow_boundaries=None, base_level=None,
+                 slope_method="nodal", verbose=False, neighbour_rule="slope", flow_solver="ksp"):
+        super().__init__(mesh)
+        if mesh.dim != 2:
+            raise ValueError(
+                f"Quagmire flow routing needs a surface mesh (dim=2), got dim={mesh.dim}")
+
+        self._downhill_neighbours = int(downhill_neighbours)
+        self._outflow_boundaries = outflow_boundaries
+        self.base_level = base_level
+        if slope_method not in ("nodal", "projection"):
+            raise ValueError(f"slope_method must be 'nodal' or 'projection', got {slope_method!r}")
+        self.slope_method = slope_method
+        if neighbour_rule not in ("height", "slope"):
+            raise ValueError(f"neighbour_rule must be 'height' or 'slope', got {neighbour_rule!r}")
+        # "slope": the steepest neighbours (height drop / distance); "height": the lowest (Quagmire)
+        self.neighbour_rule = neighbour_rule
+        if flow_solver not in ("ksp", "cascade"):
+            raise ValueError(f"flow_solver must be 'ksp' or 'cascade', got {flow_solver!r}")
+        self.flow_solver = flow_solver
+        # KSP state: the operators I - D and I - D^T are rebuilt when downhillMat changes;
+        # previous solutions are kept per warm-start key
+        self._flow_ksp = {}
+        self._flow_ops = {}
+        self._flow_source = None
+        self._flow_guess = {}
+        self.flow_stats = {"solves": 0, "iterations": 0, "fallbacks": 0}
+        self.flow_warm_start = True        # use the warm_start keys of cumulative_flow
+        self.verbose = verbose
+        self.timings = {}
+        self.downhillMat = None
+
+        self._init_model()
+
+    # ------------------------------------------------------------------ setup
+
+    def _init_model(self):
+        mesh = self._mesh
+
+        self.topography = uw.discretisation.MeshVariable("h", mesh, 1, degree=1, varsymbol=r"h")
+        self.slope = uw.discretisation.MeshVariable(
+            "slope", mesh, 1, degree=1, varsymbol=r"\left| \nabla h \right|"
+        )
+        self.upstream_area = uw.discretisation.MeshVariable("A_up", mesh, 1, degree=1, varsymbol=r"A")
+        self.nodal_area = uw.discretisation.MeshVariable("A_node", mesh, 1, degree=1, varsymbol=r"A_i")
+        self.mask = uw.discretisation.MeshVariable("mask", mesh, 1, degree=1, varsymbol=r"\mathcal{M}")
+
+        self._slope_solver = None
+        if self.slope_method == "projection":
+            grad_h = self.topography.gradient()
+            self._slope_solver = uw.systems.Projection(mesh, self.slope)
+            # On a manifold the gradient has cdim (embedding) components and is
+            # tangent to the surface, so the same sum gives the surface slope.
+            self._slope_solver.uw_function = sympy.sqrt(sum(g**2 for g in grad_h))
+            self._slope_solver.smoothing = 1.0e-6
+
+        t = perf_counter()
+        self._build_node_graph()
+        self._build_rbf_weights()
+        self._report("node graph", t)
+
+    def _build_node_graph(self):
+        """Read the node graph from the plex onto a 1-cell-overlap clone of the mesh DM.
+
+        Flow routing needs the *complete* neighbourhood of every owned node.
+        The solver DM is not overlapped, so a node on a partition seam does not
+        see the cells beyond it. The graph therefore lives on a clone with one
+        layer of overlap and its own P1 section, exactly as Quagmire used an
+        overlapped DM. In serial the clone is the mesh DM itself.
+        """
+        mesh = self._mesh
+
+        dm = mesh.dm.clone()
+        if uw.mpi.size > 1:
+            dm.distributeOverlap(1)
+        v_start, v_end = dm.getDepthStratum(0)
+        section = PETSc.Section().create(comm=dm.comm)
+        _topology.fill_section(section, dm, np.arange(v_start, v_end), 1)
+        dm.setLocalSection(section)
+
+        self.dm = dm
+        self.gvec = dm.createGlobalVector()
+        self.lvec = dm.createLocalVector()
+        self._DX0 = self.gvec.duplicate()
+        self._DX1 = self.gvec.duplicate()
+        self._dDX = self.gvec.duplicate()
+        self.npoints = self.lvec.getSize()
+
+        # Ghost nodes are the vertices that are leaves of the point SF. Their
+        # matrix rows belong to another rank, so the row map sends them to -1
+        # (dropped by MatSetValuesLocal); columns keep the true global index.
+        _, dof = _topology.vertex_offsets(dm, section)
+        ghost = np.zeros(self.npoints, dtype=bool)
+        if dm.comm.size > 1:
+            _, leaves, remote = dm.getPointSF().getGraph()
+            if leaves is None:
+                leaves = np.arange(len(remote))
+            leaves = np.asarray(leaves)
+            ghost_vertices = leaves[(leaves >= v_start) & (leaves < v_end)]
+            ghost[dof[ghost_vertices - v_start]] = True
+        self._owned = np.where(~ghost)[0]
+
+        self.lgmap_col = dm.getLGMap()
+        row = self.lgmap_col.indices.copy()
+        row[ghost] = -1
+        self.lgmap_row = PETSc.LGMap().create(row, comm=dm.comm)
+        self.sizes = (self.gvec.getSizes(), self.gvec.getSizes())
+
+        # Node coordinates in graph order
+        cdim = dm.getCoordinateDim()
+        coord_offsets = _topology.vertex_offsets(dm, dm.getCoordinateSection())[1]
+        flat = dm.getCoordinatesLocal().array
+        self.coords = np.empty((self.npoints, cdim))
+        self.coords[dof] = flat[coord_offsets[:, None] + np.arange(cdim)]
+
+        # Graph tables
+        self._cells = _topology.cell_vertex_table(dm, section)
+        edges = _topology.edge_table(dm, section)
+        self.natural_neighbours, self.natural_neighbours_count = _topology.natural_neighbour_table(
+            edges, self.npoints
+        )
+        self.natural_neighbours_mask = self.natural_neighbours != -1
+
+        area = _topology.nodal_area(dm, self._cells, self.npoints, coords=self.coords)
+        self._tris, self._tri_area, self._tri_grad = _topology.triangle_geometry(self.coords, self._cells)
+        self.area = self._sync(area)
+
+        if self._outflow_boundaries is None and "Outflow" in mesh.boundaries.__members__:
+            # point-cloud meshes (uwsp.mesh_from_points): the bmask=False nodes
+            label_values = [("Outflow", mesh.boundaries.Outflow.value)]
+        elif self._outflow_boundaries is None:
+            label_values = [("All_Boundaries", 1001)]
+        else:
+            label_values = [
+                (name, mesh.boundaries[name].value) for name in self._outflow_boundaries
+            ]
+        self._boundary_mask = np.ones(self.npoints, dtype=bool)
+        self._boundary_mask[_topology.boundary_vertices(dm, section, label_values)] = False
+        self.bmask = self._boundary_mask.copy()
+
+        # Map between graph nodes this rank owns and the local dofs of the P1
+        # mesh variables (same points, possibly in a different order).
+        tree = uw.kdtree.KDTree(np.ascontiguousarray(self.topography.coords_nd))
+        distance, var_index = tree.query(self.coords[self._owned], k=1, sqr_dists=False)
+        if distance.size and distance.max() > 1.0e-10 * max(1.0, np.abs(self.coords).max()):
+            raise RuntimeError("Node graph and mesh-variable dofs do not coincide")
+        self._var_index = np.asarray(var_index, dtype=np.int64)
+
+        self._write_variable(self.nodal_area, self.area)
+        self._write_variable(self.mask, self.bmask.astype(float))
+
+    # -------------------------------------------------------------- transfers
+
+    def _sync(self, vector):
+        """Fill the ghost entries of a graph-local array from their owners."""
+        self.lvec.setArray(vector)
+        self.dm.localToGlobal(self.lvec, self.gvec)
+        self.dm.globalToLocal(self.gvec, self.lvec)
+        return self.lvec.array.copy()
+
+    def _graph_values(self, fn):
+        """A field as a graph-local array.
+
+        ``fn`` may be a P1 scalar MeshVariable on this mesh, a sympy expression
+        (evaluated at the node coordinates), a number, or an array over the
+        local dofs of a P1 variable.
+        """
+        nvar = self.topography.coords_nd.shape[0]
+        if isinstance(fn, uw.discretisation.MeshVariable) and fn.mesh is self._mesh \
+                and fn.degree == 1 and fn.num_components == 1:
+            values = np.asarray(fn.array[:, 0, 0])
+        elif isinstance(fn, np.ndarray):
+            values = fn.reshape(-1)
+        elif np.isscalar(fn):
+            values = np.full(nvar, float(fn))
+        else:
+            if isinstance(fn, uw.discretisation.MeshVariable):
+                fn = fn.sym[0]
+            values = self._nodal_values(fn)
+            if values is None:
+                values = uw.function.evaluate(fn, self.topography.coords_nd)
+                values = np.asarray(values).reshape(nvar, -1)[:, 0]
+        if values.shape[0] != nvar:
+            raise ValueError(f"Expected {nvar} nodal values, got {values.shape[0]}")
+
+        graph = np.zeros(self.npoints)
+        graph[self._owned] = values[self._var_index]
+        return self._sync(graph)
+
+    def _nodal_values(self, fn):
+        """Fast path: an expression in coordinates and P1 scalar variables, evaluated at the nodes.
+
+        At the P1 nodes such an expression is just a function of the nodal
+        values, so it is lambdified over the variable arrays instead of going
+        through :func:`underworld3.function.evaluate` (point location and a JIT
+        compile). Returns ``None`` for anything else (other variables,
+        derivatives, ...), which then takes the general route.
+        """
+        from underworld3.function.expressions import _unwrap_for_compilation
+
+        try:
+            expr = sympy.sympify(_unwrap_for_compilation(fn, keep_constants=False, return_self=False))
+        except Exception:
+            return None
+        if expr.has(sympy.Derivative):
+            return None
+
+        coords = np.asarray(self.topography.coords_nd)
+        symbols, arrays = [], []
+        replace = {}
+        for k, x_k in enumerate(self._mesh.X):
+            dummy = sympy.Dummy(f"x{k}")
+            replace[x_k] = dummy
+            symbols.append(dummy)
+            arrays.append(coords[:, k])
+        for var in self._mesh.vars.values():
+            if var.degree == 1 and var.num_components == 1 and var.continuous \
+                    and expr.has(var.sym[0]):
+                dummy = sympy.Dummy(var.clean_name if hasattr(var, "clean_name") else "v")
+                replace[var.sym[0]] = dummy
+                symbols.append(dummy)
+                arrays.append(np.asarray(var.array[:, 0, 0]))
+        expr = expr.xreplace(replace)
+        if not expr.free_symbols <= set(symbols) or expr.atoms(sympy.Function) - {
+                f for f in expr.atoms(sympy.Function) if not isinstance(type(f), sympy.core.function.UndefinedFunction)}:
+            return None
+        try:
+            values = sympy.lambdify(symbols, expr, "numpy")(*arrays)
+        except Exception:
+            return None
+        return np.broadcast_to(np.asarray(values, dtype=float), (coords.shape[0],)).copy()
+
+    def _write_variable(self, variable, graph_values):
+        """Copy a graph-local array into a P1 scalar MeshVariable."""
+        values = np.array(variable.array[:, 0, 0])
+        values[self._var_index] = graph_values[self._owned]
+        variable.array[:, 0, 0] = values
+
+    def _output_variable(self, name, output):
+        if output is not None:
+            return output
+        return uw.discretisation.MeshVariable(name, self._mesh, 1, degree=1)
+
+    def _global_mean(self, graph_values):
+        self.lvec.setArray(graph_values)
+        self.dm.localToGlobal(self.lvec, self.gvec)
+        return self.gvec.sum() / self.gvec.getSize()
+
+    def _global_max(self, graph_values):
+        self.lvec.setArray(graph_values)
+        self.dm.localToGlobal(self.lvec, self.gvec)
+        return self.gvec.max()[1]
+
+    def _var_indices(self, graph_nodes):
+        """Local dofs of mesh variables for owned graph nodes."""
+        lookup = np.full(self.npoints, -1, dtype=np.int64)
+        lookup[self._owned] = self._var_index
+        return lookup[np.asarray(graph_nodes, dtype=np.int64)]
+
+    def _report(self, what, t):
+        self.timings[what] = perf_counter() - t
+        if self.verbose:
+            uw.pprint(f"{what}: {self.timings[what]:.3g}s")
+
+    # ------------------------------------------------------------- topography
+
+    @property
+    def downhill_neighbours(self):
+        """Number of lowest neighbours that share each node's flux."""
+        return self._downhill_neighbours
+
+    @downhill_neighbours.setter
+    def downhill_neighbours(self, value):
+        self._downhill_neighbours = int(value)
+        if self.downhillMat is not None:
+            self._rebuild_flow_routing()
+
+    @contextmanager
+    def deform_topography(self):
+        """Change ``topography`` and rebuild the flow network on exit.
+
+        Examples
+        --------
+        >>> with sp.deform_topography():
+        ...     sp.topography.array[:, 0, 0] = new_heights
+        >>> with sp.deform_topography():
+        ...     diffusion.solve(timestep=dt)     # a solver acting on sp.topography
+        """
+        yield self.topography
+        self._rebuild_flow_routing()
+
+    def diffuse(self, solver, timestep):
+        """One step of a diffusion solver acting on ``topography``, then rebuild the flow network.
+
+        ``solver`` is an :class:`underworld3.systems.Diffusion` whose unknown is
+        ``self.topography`` (hillslope creep). underworld3's time-dependent
+        solvers keep their own history of the unknown (``DuDt``, ``DFDt``) and
+        update it only after their own solves, so a change made to the
+        topography in between (erosion, deposition, uplift, pit filling) would
+        be ignored, and overwritten, by the next ``solver.solve``. This resets
+        the history to the current topography first.
+
+        Examples
+        --------
+        >>> transport.solve(timestep=dt)       # changes sp.topography
+        >>> sp.diffuse(hillslope, dt)          # creep acts on the eroded surface
+        """
+        # TODO(BUG): report upstream -- SNES_Diffusion.solve starts from the
+        # history it stored after its previous solve, not from the current
+        # values of its unknown; external updates are silently discarded.
+        #
+        # The external change is added to every stored level (of the unknown
+        # and of its flux), not used to overwrite them: a higher-order scheme
+        # (order=2, BDF2) needs the older levels, and the change between
+        # solves is a jump in the field, not part of its time derivative.
+        # For a linear flux the shifted flux history is exact. Overwriting all
+        # levels (initialise_history) would reduce BDF2 to a stalled first-
+        # order scheme (examples/Benchmarks/B4).
+        for history in (solver.DuDt, solver.DFDt):
+            if history is None:
+                continue
+            stored = all(hasattr(level, "data") for level in history.psi_star)
+            if not stored or not getattr(history, "_history_initialised", False):
+                # symbolic history (e.g. the flux of SNES_Diffusion) holds expressions of the
+                # live unknown, not values: there is nothing to shift
+                history.initialise_history()
+                continue
+            previous = np.array(history.psi_star[0].data, copy=True)
+            history.update_history_fn()                       # psi_star[0] <- current field / flux
+            change = np.asarray(history.psi_star[0].data) - previous
+            for level in range(1, len(history.psi_star)):
+                history.psi_star[level].data[...] += change
+        with self.deform_topography():
+            solver.solve(timestep=timestep)
+
+    def set_topography(self, fn):
+        """Set ``topography`` from an expression, MeshVariable or nodal array and rebuild."""
+        values = self._graph_values(fn)
+        with self.deform_topography():
+            self._write_variable(self.topography, values)
+
+    @property
+    def simplices(self):
+        """Cell-vertex table in the local dof numbering of the P1 mesh variables.
+
+        Use it with ``sp.topography.coords`` for plotting, e.g.
+        ``plt.tripcolor(x, y, sp.simplices, sp.topography.array[:, 0, 0])``.
+        """
+        index_set, subdm = self._mesh.dm.createSubDM(self.topography.field_id)
+        cells = _topology.cell_vertex_table(self._mesh.dm, subdm.getLocalSection())
+        index_set.destroy()
+        subdm.destroy()
+        return cells
+
+    def node_neighbours(self, node):
+        """Edge neighbours of a node, both as local dofs of the P1 mesh variables."""
+        lookup = np.full(self.topography.coords_nd.shape[0], -1, dtype=np.int64)
+        lookup[self._var_index] = self._owned
+        graph_node = lookup[node]
+        if graph_node < 0:
+            raise ValueError(f"Node {node} is not owned by this rank")
+        count = self.natural_neighbours_count[graph_node]
+        return self._var_indices(self.natural_neighbours[graph_node, 1:count])
+
+    def _rebuild_flow_routing(self):
+        t = perf_counter()
+        self._height = self._graph_values(self.topography)
+        if self.base_level is not None:
+            self.bmask = self._boundary_mask & (self._height > self.base_level)
+            self._write_variable(self.mask, self.bmask.astype(float))
+        self._build_downhill_matrix()
+        self._report("downhill matrices", t)
+
+        t = perf_counter()
+        self._write_variable(self.upstream_area, self.cumulative_flow(self.area, warm_start="upstream_area"))
+        self.low_points = self._low_points()
+        self.outflow_points = self._outflow_points()
+        self._report("upstream area", t)
+
+        t = perf_counter()
+        if self.slope_method == "projection":
+            self._slope_solver.solve()
+            # The L2 projection of |grad h| can undershoot below zero near kinks.
+            self.slope.array[:, 0, 0] = np.maximum(np.asarray(self.slope.array[:, 0, 0]), 0.0)
+        else:
+            gradient = _topology.nodal_gradient(self._height, self._tris, self._tri_area,
+                                                self._tri_grad, self.npoints)
+            self._write_variable(self.slope, self._sync(np.linalg.norm(gradient, axis=1)))
+        self._report("slope", t)
+
+    # -------------------------------------------------------- downhill matrix
+
+    def _adjacency_matrix_template(self, nnz=(1, 1)):
+        matrix = PETSc.Mat().create(comm=self.dm.comm)
+        matrix.setType("aij")
+        matrix.setSizes(self.sizes)
+        matrix.setLGMap(self.lgmap_row, self.lgmap_col)
+        matrix.setFromOptions()
+        matrix.setPreallocationNNZ(nnz)
+        return matrix
+
+    def _build_down_neighbour_arrays(self):
+        """The 1st..N-th lowest neighbour of each node (the node itself if it is lower)."""
+        nodes = np.arange(self.npoints)
+        nheight = self._height[self.natural_neighbours]
+        nheight[~self.natural_neighbours_mask] = np.finfo(nheight.dtype).max
+        # Equal heights (flats, filled pits) are ordered by a key computed from
+        # the coordinates, not by the local node order, so that the flow
+        # network does not depend on the partition.
+        if not hasattr(self, "_tie_key"):
+            weights = np.array([0.7548776662466927, 0.5698402909980532, 0.4301597090019468])
+            self._tie_key = self.coords @ weights[: self.coords.shape[1]]
+        if self.neighbour_rule == "slope":
+            # steepest descent: order the neighbours by the slope towards them
+            # (height drop / distance); the node itself has slope 0
+            distance = np.linalg.norm(self.coords[self.natural_neighbours] - self.coords[:, None, :], axis=2)
+            drop = self._height[:, None] - self._height[self.natural_neighbours]
+            slope = np.where(distance > 0.0, drop / np.where(distance > 0.0, distance, 1.0), 0.0)
+            slope[~self.natural_neighbours_mask] = -np.inf
+            order = np.lexsort((self._tie_key[self.natural_neighbours], -slope), axis=-1)
+        else:
+            # Quagmire's rule: the lowest neighbours
+            order = np.lexsort((self._tie_key[self.natural_neighbours], nheight), axis=-1)
+
+        # Rank of the node itself among its neighbours: if it is lower than the
+        # n-th neighbour, it has fewer than n downhill directions and the extra
+        # weight goes back to the steepest one.
+        self_rank = np.where(order == 0)[1]
+
+        index1 = self.natural_neighbours[nodes, order[:, 0]]
+        self.down_neighbour = {1: index1.astype(PETSc.IntType)}
+        for n in range(2, self._downhill_neighbours + 1):
+            # A node never has more than (row width - 1) neighbours; past that
+            # every node falls back to its steepest direction below.
+            column = min(n - 1, order.shape[1] - 1)
+            index_n = self.natural_neighbours[nodes, order[:, column]]
+            failed = self_rank < n
+            index_n[failed] = index1[failed]
+            self.down_neighbour[n] = index_n.astype(PETSc.IntType)
+
+        # Below base level the water has reached the sea: those nodes are sinks.
+        if self.base_level is not None:
+            sea = self._height <= self.base_level
+            for n in self.down_neighbour:
+                self.down_neighbour[n][sea] = nodes[sea]
+
+    def _build_adjacency_matrices(self):
+        self._build_down_neighbour_arrays()
+
+        self.adjacency = {}
+        self.uphill = {}
+        indptr = np.arange(0, self.npoints + 1, dtype=PETSc.IntType)
+        nodes = indptr[:-1]
+        data = np.ones(self.npoints)
+
+        for n in range(1, self._downhill_neighbours + 1):
+            data[self.down_neighbour[n] == nodes] = 0.0
+            matrix = self._adjacency_matrix_template()
+            matrix.assemblyBegin()
+            matrix.setValuesLocalCSR(indptr, self.down_neighbour[n], data)
+            matrix.assemblyEnd()
+            self.uphill[n] = matrix.copy()
+            self.adjacency[n] = matrix.transpose()
+
+    def _build_downhill_matrix(self):
+        self._build_adjacency_matrices()
+
+        weights = np.empty((self._downhill_neighbours, self.npoints))
+        for k in range(self._downhill_neighbours):
+            down = self.down_neighbour[k + 1]
+            slope = np.abs(self._height - self._height[down] + 1.0e-10) / (
+                1.0e-10 + np.linalg.norm(self.coords - self.coords[down], axis=1)
+            )
+            weights[k] = np.sqrt(slope)
+        weights /= weights.sum(axis=0)
+        # fraction of each node's flux sent to down_neighbour[k + 1] (graph-local)
+        self.down_weights = weights.copy()
+
+        w = self.gvec.duplicate()
+        if self.downhillMat is not None:
+            self.downhillMat.destroy()
+        self.downhillMat = None
+        for k in range(self._downhill_neighbours):
+            self.lvec.setArray(weights[k])
+            self.dm.localToGlobal(self.lvec, w)
+            matrix = self.adjacency[k + 1].copy()
+            matrix.diagonalScale(R=w)
+            if self.downhillMat is None:
+                self.downhillMat = matrix
+            else:
+                self.downhillMat += matrix
+                matrix.destroy()
+        w.destroy()
+
+    # ------------------------------------------------------ upstream integrals
+
+    def cumulative_flow(self, vector, uphill=False, maximum_its=None, verbose=False,
+                        return_iterations=False, warm_start=None, method=None):
+        r"""Accumulate a graph-local array downhill: :math:`\mathbf a = (\mathbf I - \mathbf D)^{-1}\mathbf v
+        = \sum_{n \ge 0} \mathbf{D}^n \mathbf{v}`.
+
+        This is the low-level Quagmire operator on graph-local arrays (``sp.area``,
+        ``sp.npoints`` long). Most models use :meth:`upstream_integral`, which takes
+        fields and returns a MeshVariable.
+
+        Parameters
+        ----------
+        uphill : bool
+            Accumulate up the network instead (:math:`\mathbf D^T`).
+        maximum_its : int, optional
+            Iteration cap (cascade: mat-vecs; KSP: solver iterations).
+        return_iterations : bool
+            Also return the number of iterations: the cascade's mat-vecs (the
+            length of the longest flow path, in ``downhillMat`` hops), or the
+            preconditioned solver's iterations.
+        warm_start : str, optional
+            KSP only: a key under which the result is kept; the next call with
+            the same key starts from it (IDA's initial guess for repeated
+            solves, e.g. ``"upstream_area"`` after each topography change).
+        method : {"ksp", "cascade"}, optional
+            Overrides ``flow_solver`` for this call.
+        """
+        if self.downhillMat is None:
+            raise RuntimeError("Set the topography (set_topography / deform_topography) first")
+        method = method or self.flow_solver
+        if method == "ksp":
+            result = self._cumulative_flow_ksp(vector, uphill=uphill, maximum_its=maximum_its,
+                                               warm_start=warm_start)
+            if result is not None:
+                niter, flow = result
+                return (flow, niter) if return_iterations else flow
+            self.flow_stats["fallbacks"] += 1
+            if verbose:
+                uw.pprint("cumulative_flow: KSP did not converge, using the cascade")
+        niter, flow = self._cumulative_flow_verbose(vector, uphill=uphill,
+                                                     maximum_its=maximum_its, verbose=verbose)
+        if return_iterations:
+            return flow, niter
+        return flow
+
+    def _flow_operator(self, uphill):
+        """I - D (or I - D^T), rebuilt whenever ``downhillMat`` is a different matrix."""
+        if self._flow_source is not self.downhillMat:
+            for op in self._flow_ops.values():
+                op.destroy()
+            self._flow_ops = {}
+            self._flow_source = self.downhillMat
+            for ksp in self._flow_ksp.values():
+                ksp.reset()
+        if uphill not in self._flow_ops:
+            D = self.downhillMat
+            if uphill:
+                D = D.copy().transpose()       # in place on the copy
+            # I - D. D has no stored diagonal, and inserting one into it (MatShift) mallocs for
+            # every row, which is very slow in parallel; MatAXPY with a different pattern
+            # preallocates the merged pattern instead.
+            op = self._flow_identity().copy()
+            op.axpy(-1.0, D, structure=PETSc.Mat.Structure.DIFFERENT_NONZERO_PATTERN)
+            if uphill:
+                D.destroy()
+            self._flow_ops[uphill] = op
+        return self._flow_ops[uphill]
+
+    def _flow_identity(self):
+        """The identity with the row/column layout of ``downhillMat`` (built once)."""
+        sizes = self.downhillMat.getSizes()
+        identity = getattr(self, "_flow_eye", None)
+        if identity is None or identity.getSizes() != sizes:
+            identity = PETSc.Mat().createAIJ(sizes, nnz=(1, 0), comm=self.dm.getComm())
+            identity.setUp()
+            ones = identity.createVecLeft()
+            ones.set(1.0)
+            identity.setDiagonal(ones)
+            identity.assemble()
+            ones.destroy()
+            self._flow_eye = identity
+        return identity
+
+    def _flow_solver(self, uphill):
+        if uphill not in self._flow_ksp:
+            ksp = PETSc.KSP().create(comm=self.dm.getComm())
+            ksp.setOptionsPrefix("uwsp_flow_" if not uphill else "uwsp_flow_up_")
+            ksp.setType(PETSc.KSP.Type.RICHARDSON)
+            ksp.getPC().setType(PETSc.PC.Type.BJACOBI)     # sub-blocks: ILU(0), the PETSc default
+            ksp.setNormType(PETSc.KSP.NormType.UNPRECONDITIONED)
+            ksp.setTolerances(rtol=1.0e-12, atol=0.0, max_it=10000)
+            ksp.setFromOptions()
+            self._flow_ksp[uphill] = ksp
+        return self._flow_ksp[uphill]
+
+    def _cumulative_flow_ksp(self, vector, uphill=False, maximum_its=None, warm_start=None):
+        """IDA-style solve of (I - D) a = v; returns (iterations, local array) or None if it fails."""
+        op = self._flow_operator(uphill)
+        ksp = self._flow_solver(uphill)
+        ksp.setOperators(op)
+        if maximum_its:
+            ksp.setTolerances(max_it=int(maximum_its))
+
+        rhs, solution = self._DX0, self._DX1
+        self.lvec.setArray(vector)
+        self.dm.localToGlobal(self.lvec, rhs, addv=PETSc.InsertMode.INSERT_VALUES)
+        if rhs.norm(PETSc.NormType.INFINITY) == 0.0:
+            solution.set(0.0)
+            self.dm.globalToLocal(solution, self.lvec)
+            return 0, self.lvec.array.copy()
+
+        key = (warm_start, uphill) if (warm_start is not None and self.flow_warm_start) else None
+        guess = self._flow_guess.get(key) if key is not None else None
+        usable = guess is not None and guess.getSize() == solution.getSize()
+        # every rank must take the same branch (a nonzero guess adds a collective mat-vec)
+        usable = bool(self.dm.getComm().tompi4py().allreduce(usable, op=MPI.LAND))
+        if usable:
+            guess.copy(solution)
+            ksp.setInitialGuessNonzero(True)
+        else:
+            solution.set(0.0)
+            ksp.setInitialGuessNonzero(False)
+
+        ksp.solve(rhs, solution)
+        its = ksp.getIterationNumber()
+        if ksp.getConvergedReason() <= 0:
+            return None
+        self.flow_stats["solves"] += 1
+        self.flow_stats["iterations"] += its
+        if key is not None:
+            if key not in self._flow_guess:
+                self._flow_guess[key] = solution.duplicate()
+            solution.copy(self._flow_guess[key])
+        self.dm.globalToLocal(solution, self.lvec)
+        return its, self.lvec.array.copy()
+
+    def _cumulative_flow_verbose(self, vector, uphill=False, maximum_its=None, verbose=False):
+        """Quagmire's cascade: sum D^n v, one mat-vec per hop until the flux in transit vanishes."""
+        if self.downhillMat is None:
+            raise RuntimeError("Set the topography (set_topography / deform_topography) first")
+        maximum_its = maximum_its or np.iinfo(np.int64).max
+
+        matrix = self.downhillMat.copy().transpose() if uphill else self.downhillMat
+        DX0, DX1, dDX = self._DX0, self._DX1, self._dDX
+
+        self.lvec.setArray(vector)
+        self.dm.localToGlobal(self.lvec, DX0, addv=PETSc.InsertMode.INSERT_VALUES)
+        DX1.setArray(DX0)
+
+        # Each pass moves the flux one more edge downhill; the cascade has
+        # converged when the flux still in transit is negligible.
+        tolerance = 1.0e-8 * DX1.max()[1]
+        niter = 0
+        converged = False
+        while not converged and niter < maximum_its:
+            dDX.setArray(DX1)
+            matrix.mult(DX1, self.gvec)
+            DX1.setArray(self.gvec)
+            DX1.assemble()
+            DX0 += DX1
+
+            dDX.axpy(-1.0, DX1)
+            dDX.abs()
+            max_dDX = dDX.max()[1]
+            converged = max_dDX <= tolerance
+            if verbose and niter % 10 == 0:
+                uw.pprint(f"{niter}: max delta - {max_dDX}")
+            niter += 1
+
+        if uphill:
+            matrix.destroy()
+        self.dm.globalToLocal(DX0, self.lvec)
+        return niter, self.lvec.array.copy()
+
+    def upstream_integral(self, fn, name="upstream_integral", output=None, warm_start=None):
+        r"""Upstream integral :math:`\int_{\mathrm{up}} f\, dA` of a field.
+
+        Parameters
+        ----------
+        fn : sympy expression, MeshVariable, number or nodal array
+            The integrand :math:`f`, for example rainfall.
+        name : str
+            Name of the MeshVariable created for the result.
+        output : MeshVariable, optional
+            P1 scalar variable to write the result into instead.
+        warm_start : str, optional
+            Key for the KSP initial guess (see :meth:`cumulative_flow`); by
+            default the name of the output variable.
+
+        Returns
+        -------
+        MeshVariable
+            The integral at every node; use ``.sym[0]`` in expressions.
+        """
+        output = self._output_variable(name, output)
+        key = warm_start if warm_start is not None else f"integral:{output.clean_name if hasattr(output, 'clean_name') else output.name}"
+        values = self.cumulative_flow(self._graph_values(fn) * self.area, warm_start=key)
+        self._write_variable(output, values)
+        return output
+
+    # --------------------------------------------------------------- smoothing
+
+    def _downhill_smoothing(self, data, its, centre_weight=0.75):
+        norm = self.gvec.duplicate()
+        smooth = self.gvec.duplicate()
+        self.gvec.set(1.0)
+        self.downhillMat.mult(self.gvec, norm)
+        keep = np.where(norm.array == 0.0, 1.0, centre_weight)
+
+        self.lvec.setArray(data)
+        self.dm.localToGlobal(self.lvec, smooth)
+        for _ in range(its):
+            self.downhillMat.mult(smooth, self.gvec)
+            smooth.setArray((1.0 - centre_weight) * self.gvec.array + smooth.array * keep)
+
+        self.dm.globalToLocal(smooth, self.lvec)
+        norm.destroy()
+        smooth.destroy()
+        return self.lvec.array.copy()
+
+    def _uphill_smoothing(self, data, its, centre_weight=0.75):
+        norm = self.gvec.duplicate()
+        smooth = self.gvec.duplicate()
+        self.gvec.set(1.0)
+        self.downhillMat.multTranspose(self.gvec, norm)
+        no_upstream = norm.array == 0.0
+        inverse_norm = np.where(no_upstream, 0.0, 1.0 / np.where(no_upstream, 1.0, norm.array))
+        keep = np.where(no_upstream, 1.0, centre_weight)
+
+        self.lvec.setArray(data)
+        self.dm.localToGlobal(self.lvec, smooth)
+        for _ in range(its):
+            self.downhillMat.multTranspose(smooth, self.gvec)
+            smooth.setArray((1.0 - centre_weight) * self.gvec.array * inverse_norm + smooth.array * keep)
+
+        self.dm.globalToLocal(smooth, self.lvec)
+        smoothed = self.lvec.array.copy()
+        norm.destroy()
+        smooth.destroy()
+
+        # Uphill averaging overshoots; restore the global mean of the input.
+        return smoothed * self._global_mean(data) / self._global_mean(smoothed)
+
+    def _streamwise_smoothing(self, data, its, centre_weight=0.75):
+        """Average of the downhill and uphill smoothings.
+
+        Downstream and upstream averaging bracket the data (under and over), so
+        their mean is a smooth field close to the original mean.
+        """
+        return 0.5 * (self._downhill_smoothing(data, its, centre_weight)
+                      + self._uphill_smoothing(data, its, centre_weight))
+
+    def downhill_smoothing(self, fn, its=1, centre_weight=0.75, name="downhill_smooth", output=None):
+        """Smooth a field along the downhill flow paths. Returns a MeshVariable."""
+        output = self._output_variable(name, output)
+        self._write_variable(output, self._downhill_smoothing(self._graph_values(fn), its, centre_weight))
+        return output
+
+    def uphill_smoothing(self, fn, its=1, centre_weight=0.75, name="uphill_smooth", output=None):
+        """Smooth a field along the uphill flow paths (mean preserving). Returns a MeshVariable."""
+        output = self._output_variable(name, output)
+        self._write_variable(output, self._uphill_smoothing(self._graph_values(fn), its, centre_weight))
+        return output
+
+    def streamwise_smoothing(self, fn, its=1, centre_weight=0.75, name="streamwise_smooth", output=None):
+        """Smooth a field along the flow paths, up and down. Returns a MeshVariable."""
+        output = self._output_variable(name, output)
+        self._write_variable(output, self._streamwise_smoothing(self._graph_values(fn), its, centre_weight))
+        return output
+
+    def _build_rbf_weights(self, size=25):
+        r"""Gaussian smoothing weights over the ``size`` nearest nodes.
+
+        .. math:: w_{ij} = \frac{e^{-(r_{ij}/\delta)^2}}{\sum_j e^{-(r_{ij}/\delta)^2}}
+
+        with :math:`\delta` the mean distance to the nearest node (``self.delta``).
+        """
+        size = min(size, self.npoints)
+        tree = uw.kdtree.KDTree(np.ascontiguousarray(self.coords))
+        distance, cloud = tree.query(self.coords, k=size, sqr_dists=False)
+        self.neighbour_cloud = np.asarray(cloud).reshape(self.npoints, size)
+        self.neighbour_cloud_distances = np.asarray(distance).reshape(self.npoints, size)
+        self.delta = self._global_mean(self.neighbour_cloud_distances[:, 1])
+        self.gaussian_dist_w = self._rbf_weights(self.delta)
+
+    def _rbf_weights(self, delta):
+        weights = np.exp(-((self.neighbour_cloud_distances / delta) ** 2))
+        return weights / weights.sum(axis=1).reshape(-1, 1)
+
+    def _rbf_smoother(self, vector, iterations=1, delta=None):
+        weights = self.gaussian_dist_w if delta is None else self._rbf_weights(delta)
+        vector = self._sync(vector)
+        for _ in range(iterations):
+            vector = self._sync((vector[self.neighbour_cloud] * weights).sum(axis=1))
+        return vector
+
+    def _local_area_smoothing(self, data, its=1, centre_weight=0.75):
+        smooth = data.copy()
+        for _ in range(its):
+            smooth = centre_weight * smooth + (1.0 - centre_weight) * self._rbf_smoother(smooth)
+        return smooth
+
+    def rbf_smoothing(self, fn, delta=None, iterations=1, name="rbf_smooth", output=None):
+        r"""Gaussian (radial-basis) smoothing of a field over nearby nodes.
+
+        Replaces Quagmire's ``build_rbf_smoother(delta).smooth_fn(fn)``.
+
+        Parameters
+        ----------
+        delta : float, optional
+            Gaussian length scale; default is the mean nearest-node distance.
+        iterations : int
+            Number of smoothing passes.
+        """
+        output = self._output_variable(name, output)
+        self._write_variable(output, self._rbf_smoother(self._graph_values(fn), iterations, delta))
+        return output
+
+    # -------------------------------------------------------------- low points
+
+    def _low_points(self, include_shadows=False, ref_height=0.0):
+        nodes = np.arange(self.npoints)
+        low = (nodes == self.down_neighbour[1]) & self.bmask & (self._height > ref_height)
+        if not include_shadows:
+            owned = np.zeros(self.npoints, dtype=bool)
+            owned[self._owned] = True
+            low &= owned
+        return nodes[low]
+
+    def _outflow_points(self):
+        nodes = np.arange(self.npoints)
+        down = self.down_neighbour[self._downhill_neighbours]
+        owned = np.zeros(self.npoints, dtype=bool)
+        owned[self._owned] = True
+        return nodes[(down == nodes) & ~self.bmask & owned]
+
+    def identify_low_points(self, ref_height=0.0):
+        """Interior local minima above ``ref_height``, as local dofs of the P1 variables."""
+        return self._var_indices(self._low_points(ref_height=ref_height))
+
+    def identify_global_low_points(self, ref_height=0.0):
+        """Number of interior local minima over the whole mesh."""
+        count = np.zeros(self.npoints)
+        count[self._low_points(ref_height=ref_height)] = 1.0
+        self.lvec.setArray(count)
+        self.dm.localToGlobal(self.lvec, self.gvec)
+        return int(round(self.gvec.sum()))
+
+    def identify_outflow_points(self):
+        """Boundary nodes where flow leaves the mesh, as local dofs of the P1 variables."""
+        return self._var_indices(self._outflow_points())
+
+    def identify_flat_spots(self, threshold=1.0e-3):
+        """Nodes whose smoothed slope is below ``threshold`` times its global maximum."""
+        smooth_slope = self._local_area_smoothing(self._graph_values(self.slope), its=1, centre_weight=0.5)
+        flat = smooth_slope < threshold * self._global_max(smooth_slope)
+        flat[np.setdiff1d(np.arange(self.npoints), self._owned)] = False
+        return self._var_indices(np.where(flat)[0])
+
+    def catchments(self, include_low_points=False, name="catchment", output=None):
+        """Label every node with the catchment it drains to.
+
+        Each sink (an outflow node, and optionally an interior low point) gets an
+        integer label ``0, 1, 2, ...``; the label is carried up the steepest-descent
+        tree (``uphill[1]``), so the catchments are unique whatever
+        ``downhill_neighbours`` is. Nodes that drain to no labelled sink get ``-1``.
+
+        Returns
+        -------
+        catchment : MeshVariable
+            The label of every node (stored as a float).
+        n_catchments : int
+            Number of labelled sinks over the whole mesh.
+        """
+        nodes = np.arange(self.npoints)
+        owned = np.zeros(self.npoints, dtype=bool)
+        owned[self._owned] = True
+        sink = (self.down_neighbour[1] == nodes) & owned
+        if not include_low_points:
+            sink &= ~self.bmask
+        sinks = nodes[sink]
+
+        # Small consecutive labels, numbered in global node order on every rank
+        global_ids = self.lgmap_row.apply(sinks.astype(PETSc.IntType))
+        all_ids = np.unique(np.concatenate(self.dm.comm.tompi4py().allgather(global_ids)))
+        labels = np.searchsorted(all_ids, global_ids).astype(float)
+
+        label = self._uphill_propagation(sinks, labels, its=max(10 * self.npoints, 1000), fill=-1)
+        output = self._output_variable(name, output)
+        self._write_variable(output, label)
+        return output, int(all_ids.size)
+
+    def uphill_propagation(self, points, values, fill=-1.0, its=1000, scale=1.0,
+                           name="uphill_propagation", output=None):
+        """Carry ``values`` from the nodes ``points`` up the steepest-descent tree.
+
+        Quagmire's ``uphill_propagation``: every node upstream of a source takes
+        the largest source value that reaches it, the rest keep ``fill``. With
+        the outflow points of the largest catchments as sources and
+        ``0, 1, 2, ...`` as values this labels those catchments (see also
+        :meth:`catchments`, which labels all of them).
+
+        Parameters
+        ----------
+        points : array_like of int
+            Local dofs of the P1 variables (as returned by
+            :meth:`identify_outflow_points` / :meth:`identify_low_points`).
+        values : array_like of float
+            One value per point.
+
+        Returns
+        -------
+        MeshVariable
+        """
+        points = np.asarray(points, dtype=np.int64).ravel()
+        values = np.asarray(values, dtype=float).ravel()
+        graph_of_var = np.full(self.topography.coords_nd.shape[0], -1, dtype=np.int64)
+        graph_of_var[self._var_index] = self._owned
+        nodes = graph_of_var[points]
+        keep = nodes >= 0
+        label = self._uphill_propagation(nodes[keep], values[keep], scale=scale, its=its, fill=fill)
+        output = self._output_variable(name, output)
+        self._write_variable(output, label)
+        return output
+
+    def downstream_slope(self, kind="steepest"):
+        r"""Slope along the flow network (graph array): an upwind slope.
+
+        The slope to receiver :math:`r_k` of node :math:`i` is the drop over the
+        distance, :math:`s_{ik} = \max(h_i - h_{r_k}, 0) / |\mathbf{x}_i - \mathbf{x}_{r_k}|`;
+        0 at sinks.
+
+        kind : {"steepest", "weighted"}
+            ``"steepest"`` (default): :math:`S_i = \max_k s_{ik}`, the bed slope
+            of steepest descent, whatever ``downhill_neighbours`` is.
+            ``"weighted"``: :math:`S_i = \sum_k w_{ik} s_{ik}` with the routing
+            weights ``down_weights``; with several receivers this averages in
+            gentler directions and is biased low by 20-30 %
+            (examples/Benchmarks/B5).
+
+        Unlike the nodal slope (``slope``, the gradient of the P1 field averaged
+        at the node, a centred difference that includes the valley walls), it
+        depends only on the node and its receivers. That makes explicit
+        stream-power erosion stable (examples/Benchmarks/B4, B5), and its steady
+        state is that of the flow network. It is a directional slope, so it is
+        smaller than :math:`|\nabla h|` by the cosine of the angle between the
+        receiver edge and the gradient (a few percent with
+        ``neighbour_rule="slope"``).
+        """
+        if kind not in ("steepest", "weighted"):
+            raise ValueError(f"kind must be 'steepest' or 'weighted', got {kind!r}")
+        nodes = np.arange(self.npoints)
+        result = np.zeros(self.npoints)
+        for k in range(self._downhill_neighbours):
+            down = self.down_neighbour[k + 1]
+            distance = np.linalg.norm(self.coords - self.coords[down], axis=1)
+            drop = np.maximum(self._height - self._height[down], 0.0)
+            gradient = np.where(down != nodes, drop / np.where(distance > 0.0, distance, 1.0), 0.0)
+            if kind == "steepest":
+                result = np.maximum(result, gradient)
+            else:
+                result += self.down_weights[k] * gradient
+        return self._sync(result)
+
+    def _set_height(self, height):
+        """Write graph-local heights into ``topography`` and rebuild the flow network."""
+        with self.deform_topography():
+            self._write_variable(self.topography, self._sync(height))
+
+    def _neighbour_height_extremes(self, nodes):
+        """Lowest and highest edge-neighbour height of each of ``nodes``."""
+        neighbours = self.natural_neighbours[nodes, 1:]
+        valid = neighbours >= 0
+        heights = self._height[np.where(valid, neighbours, 0)]
+        lowest = np.where(valid, heights, np.inf).min(axis=1)
+        highest = np.where(valid, heights, -np.inf).max(axis=1)
+        return lowest, highest
+
+    def _uphill_propagation(self, points, values, scale=1.0, its=1000, fill=-1):
+        """Spread ``values`` from ``points`` up the steepest-descent tree.
+
+        Every node takes the largest value carried up to it; nodes that no
+        source drains reach keep ``fill``.
+        """
+        local_id = self.lvec.copy()
+        global_id = self.gvec.copy()
+
+        identifier = np.full(self.npoints, fill + 1.0)
+        if len(points):
+            identifier[points] = values + 1
+        local_id.setArray(identifier)
+        self.dm.localToGlobal(local_id, global_id)
+
+        delta = global_id.copy()
+        delta.abs()
+        rtolerance = delta.max()[1] * 1.0e-10
+
+        for _ in range(its):
+            self.uphill[1].mult(global_id, self.gvec)
+            delta.setArray(self.gvec)
+            delta.axpy(-1.0, global_id)
+            delta.abs()
+            if delta.max()[1] < rtolerance:
+                break
+            if scale != 1.0:
+                self.gvec.scale(scale)
+            self.dm.globalToLocal(self.gvec, local_id)
+            global_id.setArray(self.gvec)
+            identifier = self._sync(np.maximum(identifier, local_id.array))
+
+        local_id.destroy()
+        global_id.destroy()
+        delta.destroy()
+        return identifier - 1
+
+    def low_points_local_patch_fill(self, its=2, smoothing_steps=1, ref_height=0.0, fraction=0.25):
+        """Raise each pit a ``fraction`` of the way from its lowest to its highest neighbour.
+
+        With ``smoothing_steps > 0`` the correction is spread over the
+        surrounding nodes by RBF smoothing; ``fraction`` near 1 then works well,
+        otherwise about 0.25 is better. Repeated ``its`` times.
+        """
+        t = perf_counter()
+        for _ in range(its):
+            if self.identify_global_low_points(ref_height) == 0:
+                break
+            low = self._low_points(ref_height=ref_height)
+            h = self._height
+            new_height = h.copy()
+            weight = np.zeros(self.npoints)
+            if low.size:
+                lowest, highest = self._neighbour_height_extremes(low)
+                new_height[low] = (1.0 - fraction) * lowest + fraction * highest
+                rows = self.natural_neighbours[low]
+                weight[rows[rows >= 0]] = 1.0
+
+            smooth_weight = self._rbf_smoother(weight, iterations=smoothing_steps)
+            smooth_weight /= self._global_max(smooth_weight)
+            smooth_height = self._rbf_smoother(new_height, iterations=smoothing_steps)
+            self._set_height(np.maximum(smooth_weight * smooth_height + (1.0 - smooth_weight) * h, h))
+        self._report("low point patch fill", t)
+
+    def low_points_local_flood_fill(self, its=99999, scale=1.0, smoothing_steps=2, ref_height=0.0):
+        """Flood each pit up to its lowest neighbour and spread the fill uphill."""
+        t = perf_counter()
+        low = self._low_points(ref_height=ref_height)
+        h = self._height
+        fill_height = np.zeros(0)
+        if low.size:
+            fill_height = self._neighbour_height_extremes(low)[0] - h[low]
+
+        new_h = self._sync(self._uphill_propagation(low, fill_height, scale=scale, its=its, fill=0.0))
+        smoothed = self._rbf_smoother(new_h, iterations=smoothing_steps)
+        self._set_height(np.maximum(0.0, smoothed) + h)
+        self._report("low point flood fill", t)
+
+    def _partition_free_ids(self, nodes):
+        """Ids 0..n-1 for owned graph ``nodes`` (all ranks), ordered by their coordinates."""
+        coords = np.round(self.coords[nodes], 12)
+        if self.dm.comm.size > 1:
+            comm = self.dm.comm.tompi4py()
+            gathered = comm.allgather(coords)
+            counts = [g.shape[0] for g in gathered]
+            all_coords = np.vstack([g.reshape(-1, self.coords.shape[1]) for g in gathered])
+            offset = int(np.sum(counts[:comm.rank]))
+        else:
+            all_coords, offset = coords.reshape(-1, self.coords.shape[1]), 0
+        if all_coords.shape[0] == 0:
+            return np.zeros(0, dtype=PETSc.IntType)
+        order = np.lexsort(all_coords.T[::-1])
+        rank_of = np.empty_like(order)
+        rank_of[order] = np.arange(order.size)
+        return rank_of[offset:offset + len(nodes)].astype(PETSc.IntType)
+
+    def low_points_swamp_fill(self, its=1000, ref_height=0.0, ref_gradient=1.0e-7,
+                              fluctuation_strength=0.0):
+        """Fill every closed catchment up to its spill point, with a small slope towards it.
+
+        Each low point's catchment is found by propagating its id uphill. The
+        lowest catchment-edge node (the spill point) sets the fill level, and
+        the catchment is raised to ``h_spill + gradient * distance`` so that it
+        drains towards the spill point.
+        """
+        comm = self.dm.comm.tompi4py()
+        t0 = perf_counter()
+
+        low = self._low_points(ref_height=ref_height)
+        # Catchment ids must not depend on the partition: where two catchments
+        # meet, the larger id wins (uphill propagation takes the maximum), and
+        # spill points of equal height are ordered by id. Number the pits by
+        # their coordinates instead of by their global dof index.
+        low_global = self._partition_free_ids(low)
+        catchment = self._uphill_propagation(low, low_global, its=its, fill=-999999).astype(PETSc.IntType)
+        height = self._height.copy()
+
+        # Catchment-edge nodes: a lower neighbour belongs to another catchment
+        nn = self.natural_neighbours
+        other = (catchment[nn] - catchment.reshape(-1, 1)) * self.natural_neighbours_mask
+        lower = (height[nn] - height.reshape(-1, 1)) * self.natural_neighbours_mask < 0.0
+        edges = np.unique(np.hstack((np.where((other * lower).any(axis=1))[0], np.where(~self.bmask)[0])))
+
+        cdim = self.coords.shape[1]
+        spills = np.empty(edges.shape[0], dtype=[("c", int), ("h", float), ("x", float, (cdim,))])
+        spills["c"] = catchment[edges]
+        spills["h"] = height[edges]
+        spills["x"] = self.coords[edges]
+        spills = spills[np.lexsort((spills["h"], spills["c"]))]   # by catchment, then height
+        _, first = np.unique(spills["c"], return_index=True)
+        spill_points = spills[first]
+
+        gathered = comm.gather(spill_points, root=0)
+        if comm.rank == 0:
+            all_spills = np.hstack(gathered)
+            all_spills = all_spills[np.lexsort((all_spills["h"], all_spills["c"]))]
+            _, first = np.unique(all_spills["c"], return_index=True)
+            all_spills = all_spills[first]
+        else:
+            all_spills = None
+        all_spills = comm.bcast(all_spills, root=0)
+
+        gradient = ref_gradient / self.delta
+        # -inf, not 0 (as in Quagmire): nodes outside every filled catchment keep
+        # their height; a zero start lifted all negative heights (the sea) to 0.
+        raised = np.full_like(height, -np.inf)
+        for spill in all_spills:
+            this_catchment = int(spill["c"])
+            # negative ids drain to the mesh boundary and need no fill
+            if this_catchment < 0:
+                continue
+            nodes = np.where(catchment == this_catchment)[0]
+            if nodes.size == 0:
+                continue
+            distance = np.linalg.norm(self.coords[nodes] - spill["x"], axis=1)
+            fluctuation = fluctuation_strength * gradient * distance.mean() * np.random.random(distance.shape)
+            raised[nodes] = spill["h"] + gradient * distance + fluctuation
+
+        self._set_height(np.maximum(height, self._sync(raised)))
+        self._report("low point swamp fill", t0)
