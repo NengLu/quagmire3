@@ -1,0 +1,130 @@
+# uwsp compared with other landscape evolution models
+
+*CouplingQuagmire / uwsp, 2026-11-23.*
+
+This compares uwsp (Quagmire on underworld3) with four widely used landscape evolution models (LEMs): Badlands, goSPL, FastScape and Landlab. It covers what each can model and how each does it numerically.
+
+**Sources.**
+
+- **uwsp:** our code and benchmarks (`../Benchmarks/`, `docs/`).
+- **Other codes:** their papers and documentation (listed at the end).
+- **Run side by side:** fastscapelib 0.3.0 and Landlab 2.11 (NM1–NM5), and goSPL 2026.7 (NM6), all installed with pip into the uw3 environment. See `README.md` in this folder.
+- **Not run:** Badlands. It needs its own Fortran/PETSc (or Docker) build, so it is compared from its papers and documentation.
+
+## 1. The codes at a glance
+
+| | **uwsp** (this repo) | **Quagmire** (original) | **Badlands** | **goSPL** | **FastScape** (Fortran lib, fastscapelib, `fastscape` xsimlab) | **Landlab** |
+|---|---|---|---|---|---|---|
+| Authors | port of Moresi, Mather, Beucher | Mather, Moresi, Beucher et al. | Salles et al. (2016, 2018) | Salles et al. (2020–) | Braun & Willett (2013); Yuan et al. (2019); Bovy et al. | Hobley, Barnhart, Tucker et al. (2017, 2020) |
+| Language | Python + PETSc (petsc4py), on underworld3 | Python + PETSc, stripy | Fortran / C + Python | Python + PETSc (Cython/Fortran kernels) | Fortran; C++ (fastscapelib) + Python | Python (+ Cython) |
+| Parallelism | MPI (PETSc DMPlex, distributed graph) | MPI (PETSc) | MPI (Zoltan / METIS partitions) | MPI (PETSc) | serial (shared memory) | serial |
+| Mesh | any uw3 2-D mesh: unstructured triangles, quads, point clouds; **2-manifolds in 3-D (sphere, shell surfaces)** | Delaunay (stripy), sphere | TIN from a regular grid (Delaunay–Voronoi) | unstructured, **global spherical** or regional 2-D | raster (D8); fastscapelib also `TriMesh`, `HealpixGrid` | raster, hex, Voronoi, radial, network grids |
+| Typical size | 10⁴–10⁶ nodes, many ranks | same | 10⁵–10⁶ | 10⁶–10⁷ (global, 5–100 km) | 10⁶ (serial) | 10⁴–10⁶ |
+
+## 2. Methods
+
+### 2.1 Flow routing and drainage area
+
+| | **uwsp** | Quagmire | Badlands | goSPL | FastScape | Landlab |
+|---|---|---|---|---|---|---|
+| Receivers | $N$ = 1–$k$ **steepest** neighbours (`neighbour_rule="slope"`, default) or lowest (`"height"`) | $N$ lowest neighbours | single, steepest descent | MFD, 1–6 directions weighted by slope | D8 (single); fastscapelib also MFD over all lower neighbours, $S^p$ weights | D8/D4, steepest, MFD, D∞ (`FlowAccumulator`) |
+| MFD weights | $S^{1/2}$ | $S^{1/2}$ | — | ∝ slope | $S^p$ (`MultiFlowRouter(slope_exp)`) | proportional to slope |
+| Accumulation | **implicit**: $(\mathbf I-\mathbf D)\mathbf a=\mathbf v$, PETSc Richardson + block-Jacobi ILU(0), warm start (`flow_solver="ksp"`); or Quagmire's cascade $\sum\mathbf D^n\mathbf v$ | cascade $\sum\mathbf D^n\mathbf v$ | stack order (Braun & Willett) | **implicit IDA**: $W q = b$, FGMRES + block Jacobi, previous solution as guess | stack / topological traversal, O(n) | stack (D8) or topological order (MFD) |
+| Depressions | swamp fill and local patch fill (explicit calls); **no in-step sink routing** in the erosion models | same | Planchon & Darboux (`fillH`); lakes fill with sediment | parallel priority flood (Barnes), lake volume, spill node | MST sink resolver (Cordonnier et al. 2019) or priority flood, routed **inside** each step | `DepressionFinderAndRouter`, `PriorityFloodFlowRouter` |
+| Catchments | `catchments()` along the steepest tree; fuzzy fractions $f = \mathbf D^T f$ (benchmarks) | uphill propagation | catchment IDs, χ | basin IDs | `basins()` | `ChannelProfiler`, watershed tools |
+
+### 2.2 Processes
+
+| | **uwsp** | Badlands | goSPL | FastScape | Landlab |
+|---|---|---|---|---|---|
+| Stream-power incision $E=\kappa P^d (PA)^m S^n$ | yes (`ErosionDepositionPrecipitation`, Husson et al. 2022 form) | yes, detachment-limited | yes (`spl`, `nlSPL`, `soilSPL`) | yes | yes (`FastscapeEroder`, `StreamPowerEroder`) |
+| Slope in the incision law | **upwind bed slope** to the steepest receiver (default) or the nodal P1 gradient (Quagmire) | to the receiver | to the receivers (implicit) | to the receiver | to the receiver |
+| Time integration of incision | **explicit** mid-point (RK2), CFL-limited | explicit | **implicit** (PETSc Richardson / bjacobi) | **implicit**, O(n) (Braun & Willett); Newton for $n\neq1$ | implicit (`FastscapeEroder`) or explicit |
+| Deposition | Yuan et al. (2019) $G$, Jacobi sweeps; Quagmire's local-equilibrium and transport-limited laws (ported, flagged) | transport- / under-capacity, sediment-flux-dependent laws (Tucker; Turowski; saltation–abrasion) | Yuan-type $G'$ (capped at 0.99); transport-limited option | Yuan et al. (2019) $G$ (Fortran / xsimlab) | `ErosionDeposition` (Davy & Lague $v_s$), `SPACE` (bedrock + sediment) |
+| Hillslope diffusion | linear, **implicit FE** (`uw.systems.Diffusion`, BDF1/2; κ(∇h) possible: Tutorial Ex7a) | linear and non-linear, slope failure | linear (implicit FV), non-linear (Ganti; $q=-DS^n$) | linear, ADI (implicit) | linear, Taylor non-linear, depth-dependent |
+| Marine / lakes | water and sediment stop at sea level (`base_level`) | marine diffusion, deltas, hyperpycnal, waves, carbonates | non-linear marine diffusion, two lithologies | marine two-lithology diffusion (Yuan et al. 2019b) | limited (`SimpleSubmarineDiffuser`) |
+| Stratigraphy | — | yes (layers, porosity) | yes (porosity, compaction, dual lithology) | marine layers (xsimlab models) | `LithoLayers` |
+| Flexure | — | gFlex | FE thin plate (2-D), spherical harmonics (global) | yes (Fortran lib) | `Flexure`, `Flexure1D` |
+| Climate | precipitation fields, P(t), **seasonal averaging** | orographic precipitation, sea level | precipitation maps, sea level | orographic precipitation (xsimlab) | `PrecipitationDistribution`, orographic components |
+| Horizontal tectonics | **semi-Lagrangian advection** of the surface by the uw3 Stokes velocity (`uwsp.coupling`) | 3-D displacements (Thieulot et al. 2014) | upwind / IIOE (2-D), semi-Lagrangian (global) | advection (Fortran lib) | — |
+
+### 2.3 Coupling to geodynamics
+
+| | Coupling |
+|---|---|
+| **uwsp** | **In memory, inside the same MPI job as underworld3.** Stokes velocity → surface (semi-Lagrangian), erosion/deposition → sticky-air material swap or ALE surface. Box and **sphere**; partition-independent transfers (`uwsp.coupling`, tests A–H). |
+| Badlands | coupled with Underworld 2 (UWGeodynamics, file/in-memory exchange of displacements and heights) |
+| goSPL | driven by plate reconstructions (gplates displacements); couplings to geodynamic codes via files |
+| FastScape | ASPECT–FastScape (Neuharth et al. 2022) and DOUAR couplings: the library is called from the geodynamic code |
+| Landlab | component framework (BMI); coupling by user scripts |
+
+## 3. What the side-by-side runs show (`README.md` here)
+
+| Case | Compared | Result |
+|---|---|---|
+| **NM1** flow routing on identical triangles | uwsp vs fastscapelib `TriMesh` | single-flow receivers **identical node by node**; MFD accuracy similar (uwsp 3 receivers ≈ fastscapelib all-neighbours); uwsp accumulation (KSP) about as fast as fastscapelib's traversal, but the uwsp network rebuild is ~30× costlier |
+| **NM2** uplift–erosion steady state (Braun & Willett 2013) | uwsp vs fastscapelib (raster D8 and uwsp mesh) | $k_s$ = 49.8–50.1 (exact 50), θ = 0.400 in all; max height 1898–1945 m; 3902 explicit uwsp steps (1300 s) vs 1000 implicit (1.5 s) |
+| **NM3** uplift + linear diffusion | uwsp FE vs fastscapelib ADI vs analytic series | both within 0.5 % of the analytic solution; fastscapelib error set by Δt (3.4e-3 → 3.8e-4 with 16× smaller Δt), uwsp by dx (4.7e-3 → 1.2e-3) |
+| **NM4** escarpment retreat | uwsp vs fastscapelib on identical triangles | escarpment at 8.8 / 46.3 / 99.1 km (uwsp) vs 8.7 / 44.9 / 98.3 km (fastscapelib) at 2 / 5 / 10 Myr; only after uwsp's pits are filled (otherwise half the retreat); 0.5 s vs 311 s |
+| **NM5** erosion–deposition with $G$ | uwsp vs Landlab `ErosionDeposition` vs analytic $(1+G)$ | both satisfy $K A^m S = (1+G)U$ node by node (≤6e-6); $G \equiv v_s$; relief grows ≈ 1 + G |
+| **NM6** goSPL on the uwsp triangles | uwsp vs goSPL (1 and 6 receivers) vs fastscapelib | steady state: median $K A^m S/U$ = 1.003 (goSPL) vs 1.000 (uwsp), goSPL relief ~10 % higher; escarpment at 8.1 / 44.7 / 97.2 km (goSPL), 8.6 / 44.9 / 98.7 (fastscapelib), 8.8 / 46.3 / 99.1 (uwsp); $G=1$ ratio 1.985 vs 2.000; goSPL 7 s vs uwsp 66–311 s (serial) |
+
+**goSPL cost profile (NM6a, 51² nodes, 1000 implicit steps, 7.1 s).** Flow is 77 % of the run, and most of it is depression handling, not the linear solve:
+
+| phase | time | share |
+|---|---|---|
+| priority-flood fill (`flow_fill`) | 4.19 s | 59 % |
+| flow directions (`flow_dir`) | 0.93 s | 13 % |
+| pit graph (`flow_pitgraph`) | 0.59 s | 8 % |
+| accumulation KSP (`flow_ksp`) | 0.33 s | 5 % |
+| implicit SPL erosion | 1.14 s | 16 % |
+| forcing (uplift, rain) | 0.42 s | 6 % |
+
+The accumulation KSP that uwsp shares with goSPL is cheap in both codes; goSPL pays for sink routing each step, uwsp for rebuilding its neighbour ordering and matrices (`docs/Flow_solver_KSP_vs_cascade.md`).
+
+## 4. Where uwsp stands
+
+**Strengths.**
+
+- **Mesh and geometry.** Any underworld3 surface mesh, including spheres and the surface of a 3-D shell, distributed over MPI. Badlands and Landlab are regional; goSPL is global and unstructured (NM6 runs it on the uwsp triangles) but is not coupled in memory to a Stokes solver; FastScape is serial and raster-first.
+- **Coupling.** In-memory, two-way coupling with underworld3 Stokes, box and sphere, sticky air or ALE. This is the main reason uwsp exists.
+- **Flow accumulation.** The same implicit, warm-started PETSc formulation as IDA and goSPL. Its single-flow routing matches fastscapelib node by node (NM1).
+- **Verification.** Analytic benchmarks B1–B6 and NM1–NM6, plus tests on 1–4 ranks.
+- **underworld3 integration.** Fields are MeshVariables and sympy expressions, so erosion laws, precipitation and diffusivities can be any expression of model fields.
+
+**Gaps, compared with the other codes.**
+
+1. **Explicit incision.** FastScape, goSPL and Landlab's `FastscapeEroder` solve stream power implicitly (Braun & Willett), with steps limited only by accuracy. uwsp's explicit upwind step is CFL-limited, $K A^m \Delta t \lesssim \Delta x$. NM2, NM4 and NM6 show the cost: goSPL takes 1000 implicit steps in 7 s where uwsp takes 1676 explicit steps in 66 s on the same mesh.
+2. **No sink routing inside the erosion step.** FastScape (MST) and goSPL (priority flood) route water across depressions every step. In uwsp pits are sinks unless the user fills them (swamp fill). NM4 shows that an unfilled noisy plateau retreats about half as fast. The coupling adapter's `fill_pits="routing"` mode covers this.
+3. **Rebuild cost.** Re-sorting neighbours and reassembling matrices after every height change dominates uwsp's run time (NM1, B6).
+4. **Missing processes:**
+   - marine sedimentation and stratigraphy (Badlands, goSPL, FastScape);
+   - flexure (all four);
+   - non-linear hillslope diffusion as a ready model (Badlands, goSPL, Landlab);
+   - orographic precipitation (Badlands, FastScape, Landlab);
+   - SPACE-type bedrock + alluvium models (Landlab).
+5. **Performance per core.** In serial, the C++ fastscapelib kernels are faster than uwsp. uwsp's strength is distributed meshes coupled to Stokes, not single-core speed.
+
+**Natural next steps (from these comparisons).**
+
+- **Implicit stack solve.** An implicit (Braun & Willett / goSPL-style) solve for the stream-power step, using the same PETSc matrices as the flow solver.
+- **Priority-flood sink routing.** Route across depressions inside the flow update (goSPL's parallel three-phase scheme fits uwsp's PETSc layout).
+- **Faster rebuilds.** Vectorised neighbour sorting, and matrix reuse when the receivers do not change.
+- **Missing processes.** Marine diffusion and flexure, following goSPL's PETSc formulations.
+
+## References
+
+- Barnes, R., Lehman, C., Mulla, D. (2014). Priority-flood. *Computers & Geosciences* 62, 117–127.
+- Barnhart, K. R. et al. (2020). Landlab v2.0. *Earth Surface Dynamics* 8, 379–397.
+- Braun, J., Willett, S. D. (2013). A very efficient O(n), implicit and parallel method to solve the stream power equation. *Geomorphology* 180–181, 170–179.
+- Cordonnier, G., Bovy, B., Braun, J. (2019). A versatile, linear complexity algorithm for flow routing in topographies with depressions. *Earth Surface Dynamics* 7, 549–562.
+- Davy, P., Lague, D. (2009). Fluvial erosion/transport equation of landscape evolution models revisited. *JGR* 114, F03007.
+- Hobley, D. E. J. et al. (2017). Creative computing with Landlab. *Earth Surface Dynamics* 5, 21–46.
+- Mather, B., Moresi, L., Beucher, R. et al. Quagmire. github.com/underworldcode/quagmire.
+- Moresi, L., Mather, B., Beucher, R. (2018). Localising feedback mechanisms in eroding landscapes.
+- Neuharth, D. et al. (2022). Evolution of rift systems and their fault networks in response to surface processes. *Tectonics* (ASPECT–FastScape).
+- Richardson, A., Hill, C. N., Perron, J. T. (2014). IDA: an implicit, parallelizable method for calculating drainage area. *Water Resources Research* 50, 4110–4130.
+- Salles, T., Hardiman, L. (2016). Badlands: an open-source, flexible and parallel framework to study landscape dynamics. *Computers & Geosciences* 91, 77–89.
+- Salles, T. et al. (2020). goSPL: global scalable paleo landscape evolution. *JOSS* 5(56), 2804. Technical guide: gospl.readthedocs.io.
+- Yuan, X. P., Braun, J., Guerit, L., Rouby, D., Cordonnier, G. (2019). A new efficient method to solve the stream power law model taking into account sediment deposition. *JGR Earth Surface* 124, 1346–1365.
+- fastscapelib documentation: fastscapelib.readthedocs.io. Badlands documentation: badlands.readthedocs.io.

@@ -1,0 +1,486 @@
+# Flow accumulation in uwsp: the KSP solver against Quagmire's cascade, and why the network rebuild is slow
+
+*CouplingQuagmire / uwsp, 2026-11-24; calculation sections expanded 2026-11-25.*
+
+**Sources.**
+
+- `uwsp/surfaceprocessing.py` (`cumulative_flow`, `_cumulative_flow_ksp`, `_cumulative_flow_verbose`, `_rebuild_flow_routing`).
+- Benchmark B6 (`examples/Benchmarks/B6-FlowSolver.py`) and NM1 (`examples/Benchmarks_NM/`).
+- `docs/figures/make_flow_solver_figures.py`, which makes every figure and timing in this note (serial, 2-core machine).
+- Background: `docs/IDA_vs_Quagmire.md`.
+
+---
+
+## 1. The problem: adding up everything upstream
+
+### 1.1 In words
+
+Every landscape model needs, at every node, the total of some quantity collected from all the nodes upstream of it:
+
+| Quantity | Source per node $v_i$ | Result $a_i$ |
+|---|---|---|
+| drainage area (`sp.upstream_area`) | node area $A_i$ | upstream area (m²) |
+| water discharge | rainfall $P_i A_i$ | discharge $Q_i$ (m³/yr) |
+| sediment flux | eroded volume $E_i A_i$ | sediment flux $Q_{s,i}$ (m³/yr) |
+
+The rule is the same for all of them: **what a node passes on = what it receives from upstream + what it makes itself.** uwsp does this at least once after every height change (the drainage area), and the erosion models do it more often: one `ErosionDepositionPrecipitation` step makes 8 such calls (B6). So the speed of this one operation matters.
+
+### 1.2 Who sends water where: receivers and weights
+
+Each node $i$ sends its water to up to $N$ downhill neighbours, its **receivers** $r_1(i),\dots,r_N(i)$ (`downhill_neighbours = N`):
+
+- the $N$ steepest neighbours by default (`neighbour_rule="slope"`);
+- the $N$ lowest neighbours with `neighbour_rule="height"`.
+
+With $N = 1$ all the water goes to one receiver (single flow direction, like D8). With $N > 1$ the water is split, in proportion to the square root of the slope:
+
+$$
+w_{ik} = \frac{s_{ik}^{\,1/2}}{\sum_{l=1}^{N} s_{il}^{\,1/2}},\qquad
+s_{ik} = \frac{h_i - h_{r_k(i)}}{\lVert\mathbf x_i - \mathbf x_{r_k(i)}\rVert},\qquad \sum_k w_{ik} = 1 .
+$$
+
+*Example.* A node with three receivers at slopes 0.09, 0.04 and 0.01 has $\sqrt{s}$ = 0.3, 0.2 and 0.1, which sum to 0.6. It sends $0.3/0.6 = 50\,\%$, $33\,\%$ and $17\,\%$ of its water to them. The weights always add to 1, so no water is lost or created.
+
+A node with no lower neighbour (an outlet on the boundary, or a pit) is a **sink**: its water leaves the system there.
+
+### 1.3 A worked example: six nodes
+
+We use this small river tree throughout. Every node has area 1, so $v = (1,1,1,1,1,1)$, and every node has one receiver ($N = 1$):
+
+```
+   1     2
+    \   /
+      3     4
+       \   /
+         5
+         |
+         6   → outlet (sink)
+```
+
+Node 1 sends to 3, node 2 to 3, node 3 to 5, node 4 to 5, node 5 to 6. Node 6 is the outlet. The answer is easy to count by hand: nodes 1, 2 and 4 drain only themselves (1); node 3 drains 1 + 2 + 3 (3); node 5 drains 3's area + 4 + itself (5); node 6 drains everything (6):
+
+$$\mathbf a = (1,\,1,\,3,\,1,\,5,\,6).$$
+
+### 1.4 The same rule as a matrix
+
+Collect the weights in the **downhill matrix** $\mathbf D$ (`sp.downhillMat`). Column $i$ holds where node $i$ sends its water; row $j$ holds what node $j$ receives:
+
+$$
+D_{ji} = \text{fraction of node } i\text{'s water that goes to node } j .
+$$
+
+For the example (rows = receiver, columns = donor; blank = 0):
+
+$$
+\mathbf D =
+\begin{pmatrix}
+\cdot&\cdot&\cdot&\cdot&\cdot&\cdot\\
+\cdot&\cdot&\cdot&\cdot&\cdot&\cdot\\
+1&1&\cdot&\cdot&\cdot&\cdot\\
+\cdot&\cdot&\cdot&\cdot&\cdot&\cdot\\
+\cdot&\cdot&1&1&\cdot&\cdot\\
+\cdot&\cdot&\cdot&\cdot&1&\cdot
+\end{pmatrix}
+\qquad
+\begin{array}{l}
+\text{row 3: node 3 receives from 1 and 2}\\
+\text{row 5: node 5 receives from 3 and 4}\\
+\text{row 6: node 6 receives from 5}\\
+\text{column 6 is empty: node 6 is a sink}
+\end{array}
+$$
+
+Multiplying a vector by $\mathbf D$ moves every node's content **one hop downhill**: $(\mathbf D\mathbf q)_j$ is what node $j$ receives in one hop from its donors. With MFD a column has up to $N$ entries (the weights), which add to 1.
+
+"What a node passes on = what it receives + what it makes" is then, for every node $j$ at once:
+
+$$
+a_j = v_j + \sum_i D_{ji}\,a_i
+\qquad\Longleftrightarrow\qquad
+\mathbf a = \mathbf v + \mathbf D\,\mathbf a
+\qquad\Longleftrightarrow\qquad
+\boxed{(\mathbf I - \mathbf D)\,\mathbf a = \mathbf v}
+$$
+
+Check on the example, row 5: $a_5 = v_5 + a_3 + a_4 = 1 + 3 + 1 = 5$. ✓
+
+This is the equation of IDA (Richardson et al. 2014), who write it with $\mathbf W = \mathbf D^T$. **Everything below is two different ways of solving this one linear system.**
+
+### 1.5 Two useful properties of $\mathbf D$
+
+**It has a finite power series.** Water only flows downhill (ties are broken by a fixed key), so the flow graph has no loops. After $L$ hops, where $L$ is the number of hops on the longest flow path, every drop has left through a sink: $\mathbf D^L = 0$ (*nilpotent*). In the example $L = 3$ (1 → 3 → 5 → 6). So the inverse is a finite sum,
+
+$$
+\mathbf a = (\mathbf I - \mathbf D)^{-1}\mathbf v = \mathbf v + \mathbf D\mathbf v + \mathbf D^2\mathbf v + \dots + \mathbf D^{L-1}\mathbf v ,
+$$
+
+and each term has a direct meaning: $\mathbf D^n\mathbf v$ is the water that arrives at each node from exactly $n$ hops upstream.
+
+**It is triangular in the right order.** If the nodes are numbered so that every donor comes before its receiver (a *topological* or "stack" order, Braun & Willett 2013), every nonzero of $\mathbf D$ is below the diagonal and $\mathbf I - \mathbf D$ is lower triangular with 1 on the diagonal. The example is already numbered this way, which is why $\mathbf D$ above is strictly lower triangular. Then one forward substitution, top row to bottom row, solves the system exactly:
+
+| step | equation | value |
+|---|---|---|
+| row 1 | $a_1 = v_1$ | 1 |
+| row 2 | $a_2 = v_2$ | 1 |
+| row 3 | $a_3 = v_3 + a_1 + a_2$ | 3 |
+| row 4 | $a_4 = v_4$ | 1 |
+| row 5 | $a_5 = v_5 + a_3 + a_4$ | 5 |
+| row 6 | $a_6 = v_6 + a_5$ | 6 |
+
+That is FastScape's O(n) algorithm: one sweep from the top of the stack to the bottom. A mesh's own numbering is not a flow order, so in uwsp $\mathbf I - \mathbf D$ has entries on both sides of the diagonal (Fig. 2, left). uwsp does not sort the nodes; it hands the matrix to an iterative solver instead.
+
+---
+
+## 2. Two solvers for the same equation
+
+### 2.1 Quagmire's cascade (`flow_solver="cascade"`)
+
+**Idea.** Evaluate the power series term by term: move the water one hop downhill, add it to the total, repeat until nothing is moving. Moresi, Mather & Beucher (2018), Eq. 7–8:
+
+$$
+\mathbf q^{(0)} = \mathbf v,\qquad \boldsymbol\delta^{(0)} = \mathbf v,\qquad
+\boldsymbol\delta^{(k+1)} = \mathbf D\,\boldsymbol\delta^{(k)},\qquad
+\mathbf q^{(k+1)} = \mathbf q^{(k)} + \boldsymbol\delta^{(k+1)} ,
+$$
+
+stopping when $\max_i|\delta^{(k)}_i - \delta^{(k+1)}_i| \le 10^{-8}\max_i\delta^{(0)}_i$. Here $\boldsymbol\delta$ is the water still in transit and $\mathbf q$ the running total.
+
+```
+DX0 = v ; DX1 = v
+repeat
+    DX1 = D · DX1            # move the water still in transit one hop downhill
+    DX0 = DX0 + DX1          # add it to the total
+until  max|ΔDX1| ≤ 1e-8 · max(v)   # one global reduction per iteration
+```
+
+**By hand on the example** (nodes 1–6):
+
+| hop $k$ | in transit $\boldsymbol\delta^{(k)} = \mathbf D\boldsymbol\delta^{(k-1)}$ | total $\mathbf q^{(k)}$ | what happened |
+|---|---|---|---|
+| 0 | (1, 1, 1, 1, 1, 1) | (1, 1, 1, 1, 1, 1) | each node's own water |
+| 1 | (0, 0, **2**, 0, **2**, **1**) | (1, 1, 3, 1, 3, 2) | 1, 2 → 3; 3, 4 → 5; 5 → 6 |
+| 2 | (0, 0, 0, 0, **2**, **2**) | (1, 1, 3, 1, **5**, 4) | water from 1, 2 reaches 5; from 3, 4 reaches 6 |
+| 3 | (0, 0, 0, 0, 0, **2**) | (1, 1, 3, 1, 5, **6**) | water from 1, 2 reaches 6 — done |
+| 4 | (0, 0, 0, 0, 0, 0) | unchanged | nothing moves: stop |
+
+Node 3 is final after 1 hop, node 5 after 2, the outlet after 3 = $L$. **The outlet is only correct once the water from the farthest node has walked the whole river, one hop per iteration.**
+
+- **Iterations:** $L$ (+1 to detect that nothing moves). On a mesh, $L$ grows like the number of nodes along a river, i.e. like $1/\Delta x$: refining the mesh 2× doubles the iterations.
+- **Cost per iteration:** one sparse mat-vec, $O(\mathrm{nnz}(\mathbf D))$, plus one halo exchange and one global max-reduction in parallel. Total $O(L\cdot\mathrm{nnz})$.
+- **No setup**: nothing to build beyond $\mathbf D$.
+
+**The cascade is a standard iterative method in disguise.** Richardson's iteration for a system $\mathbf A\mathbf a = \mathbf v$, with a "preconditioner" $\mathbf M$ (an easy-to-invert approximation of $\mathbf A$), is
+
+$$
+\mathbf a^{(k+1)} = \mathbf a^{(k)} + \mathbf M^{-1}\underbrace{\left(\mathbf v - \mathbf A\,\mathbf a^{(k)}\right)}_{\text{residual } \mathbf r^{(k)}} .
+$$
+
+In words: measure how far the current guess is from satisfying the equation (the residual), solve the easy system $\mathbf M\mathbf c = \mathbf r$ for a correction, add it. Put in $\mathbf A = \mathbf I - \mathbf D$, the trivial choice $\mathbf M = \mathbf I$, and $\mathbf a^{(0)} = 0$:
+
+$$
+\mathbf a^{(k+1)} = \mathbf a^{(k)} + \mathbf v - (\mathbf I - \mathbf D)\,\mathbf a^{(k)} = \mathbf v + \mathbf D\,\mathbf a^{(k)}
+\quad\Longrightarrow\quad
+\mathbf a^{(k)} = \sum_{n=0}^{k-1}\mathbf D^n\mathbf v ,
+$$
+
+which is exactly the cascade's running total. **The cascade is unpreconditioned Richardson iteration.** In uwsp the two take 221 and 220 iterations and agree to $10^{-16}$ (B6).
+
+This also says how to make it faster: use a better $\mathbf M$. The next simplest, Jacobi ($\mathbf M = \mathrm{diag}(\mathbf A)$), changes nothing here, because the diagonal of $\mathbf I - \mathbf D$ is all ones: $\mathbf M = \mathbf I$ again (Fig. 3).
+
+### 2.2 The preconditioned KSP solve (`flow_solver="ksp"`, the uwsp default)
+
+**Idea.** Keep Richardson, but choose $\mathbf M$ so that one correction moves the water **across a whole rank's part of the mesh at once**, instead of one hop:
+
+$$
+\mathbf a^{(k+1)} = \mathbf a^{(k)} + \mathbf M^{-1}\left(\mathbf v - (\mathbf I - \mathbf D)\,\mathbf a^{(k)}\right),
+\qquad \mathbf M = \operatorname{blockdiag}_p\left[\mathrm{ILU}_0\!\left((\mathbf I - \mathbf D)_{pp}\right)\right]
+$$
+
+- **Block-Jacobi** (`PCBJACOBI`): $\mathbf M$ keeps only the couplings *inside* each MPI rank $p$, the diagonal block $(\mathbf I - \mathbf D)_{pp}$, and drops the edges that cross from one rank to another. Each rank can then apply $\mathbf M^{-1}$ alone, with no communication.
+- **ILU(0)** (PETSc's default sub-preconditioner): each block is solved with an incomplete LU factorisation, $\mathbf L\mathbf U \approx (\mathbf I - \mathbf D)_{pp}$, that keeps the sparsity pattern of the matrix. Applying it is one forward and one backward substitution over the rank's nodes.
+- The outer loop is PETSc `KSPRICHARDSON`; GMRES works as well (§2.4) but needs more memory and inner products.
+
+#### Worked example: two ranks
+
+Split the six nodes over two ranks: rank 0 owns {1, 2, 3}, rank 1 owns {4, 5, 6}. Only one river edge, 3 → 5, crosses the cut. Each block happens to be in flow order here, so ILU(0) is exact on each block (see the next subsection for when it is not).
+
+| iteration | residual $\mathbf r = \mathbf v - (\mathbf I - \mathbf D)\mathbf a$ | correction (each rank solves its block alone) | new $\mathbf a$ |
+|---|---|---|---|
+| start | — | — | (0, 0, 0, 0, 0, 0) |
+| 1 | (1, 1, 1, 1, 1, 1) | rank 0: (1, 1, 3); rank 1: (1, 2, 3), not yet knowing node 3 drains into 5 | (1, 1, 3, 1, 2, 3) |
+| 2 | (0, 0, 0, 0, **3**, 0): node 5 is missing the 3 units from node 3 | rank 1 pushes the 3 units down its block: (0, 3, 3) | (1, 1, 3, 1, **5**, **6**) ✓ |
+| 3 | (0, 0, 0, 0, 0, 0) | — | converged |
+
+After iteration 1 each rank has the right answer **for its own piece of river**. The only error left is the water that should have crossed the cut; iteration 2 carries it across and down the next rank's piece in one go. So:
+
+> with exact block solves, the number of iterations is (the number of rank boundaries the longest river crosses) + 1, **independent of the river length $L$**.
+
+The cascade needed 4 iterations here; on a 126k-node mesh it needs ~270 while this needs 1 in serial (one block, no cuts). This "solve each rank's part exactly, iterate only across ranks" scheme is the hybrid IDA of Richardson et al. (2014) (Fig. 1, right).
+
+#### Why ILU(0) is not always exact: fill-in
+
+In flow order a block is lower triangular, and its LU factorisation is just the matrix itself: no new entries, ILU(0) = exact. In the mesh's own numbering it may not be. Take a three-node river 3 → 1 → 2, numbered "middle first":
+
+$$
+\mathbf I - \mathbf D =
+\begin{pmatrix}
+1 & 0 & -1\\
+-1 & 1 & 0\\
+0 & 0 & 1
+\end{pmatrix}
+\quad
+\begin{array}{l}
+\text{row 1: node 1 receives from 3}\\
+\text{row 2: node 2 receives from 1}\\
+\text{row 3: node 3 receives nothing}
+\end{array}
+$$
+
+Gaussian elimination adds row 1 to row 2 to remove the $-1$ at (2, 1), and that creates a new entry $-1$ at (2, 3): "node 2 also depends on node 3", through node 1. This is **fill-in**. ILU(0) only keeps entries where the matrix already had them, so it drops it. The resulting $\mathbf M$ differs from $\mathbf A$ by exactly that dropped entry, and with $\mathbf v = (1,1,1)$:
+
+| iteration | $\mathbf a$ | residual norm |
+|---|---|---|
+| 1 | (2, 2, 1) | 1 — node 2 has not yet received node 3's water |
+| 2 | (2, 3, 1) ✓ | 0 |
+
+Each dropped fill entry is a link "two hops away" that the preconditioner does not see; the outer Richardson iteration supplies it. So in practice:
+
+- **one receiver** on uwsp's meshes (numbered roughly in rings): little fill, **1 iteration** on the cone, 15 on the B6 dome;
+- **three receivers:** water splits and rejoins, much more fill is dropped, **39–51 iterations**;
+- in both cases far fewer than the cascade's $L$ = 200–400, and the count grows only slowly with resolution.
+
+Numbering each rank's nodes in flow order would make ILU(0) exact again (§3.4).
+
+#### The error, in one line
+
+Subtract the exact solution from the Richardson update: the error $\mathbf e^{(k)} = \mathbf a^{(k)} - \mathbf a$ obeys
+
+$$
+\mathbf e^{(k+1)} = (\mathbf I - \mathbf M^{-1}\mathbf A)\,\mathbf e^{(k)} .
+$$
+
+- $\mathbf M = \mathbf I$ (cascade): $\mathbf I - \mathbf M^{-1}\mathbf A = \mathbf D$, so the error moves one hop per iteration and vanishes after $L$.
+- $\mathbf M$ = exact block solves: $\mathbf I - \mathbf M^{-1}\mathbf A$ is non-zero only on edges cut by the partition, so the error vanishes after (cuts crossed) + 1.
+- $\mathbf M$ = ILU(0) blocks: in between; the error also lives on the dropped fill entries.
+
+#### How uwsp runs it
+
+| Step | What uwsp does | Where |
+|---|---|---|
+| Build $\mathbf A = \mathbf I - \mathbf D$ | `I.copy(); I.axpy(-1, D, DIFFERENT_NONZERO_PATTERN)` on a cached, preallocated identity. Rebuilt only when `downhillMat` is a new matrix. | `_flow_operator`, `_flow_identity` |
+| PC setup | block-Jacobi; ILU(0) of each local block (redone whenever $\mathbf A$ changes) | `_flow_solver` (prefix `uwsp_flow_`) |
+| Initial guess | **warm start**: the previous solution of the same quantity (`warm_start` key). After a small height change most receivers are unchanged, so the old answer is already nearly right and the first residual is small. All ranks must agree to use it, so the decision is allreduced. | `_cumulative_flow_ksp` |
+| Stop | $\lVert\mathbf v - \mathbf A\mathbf a\rVert_2 \le 10^{-12}\lVert\mathbf v\rVert_2$ (unpreconditioned norm, so the test measures the real mass-balance error) | `setTolerances(rtol=1e-12)` |
+| Safety | zero right-hand side → return 0; no convergence → fall back to the cascade (`flow_stats["fallbacks"]`) | `cumulative_flow` |
+
+![Fig. 1](figures/flow_algorithms.png)
+
+*Fig. 1. Left four panels: the cascade on a 10-node river tree (numbers are the accumulated area $a_i$). One hop per mat-vec; the root is complete only after the longest path has been walked. Right: the block-Jacobi view. Each rank's block is solved at once; information only waits at the red edges, which are cut by the partition.*
+
+![Fig. 2](figures/flow_sparsity.png)
+
+*Fig. 2. Sparsity of $\mathbf I - \mathbf D$ for a 347-node mesh. In mesh order (left), entries lie on both sides of the diagonal and ILU(0) is an approximation. In stack (upstream-first) order (right) the matrix is lower triangular, so a single forward substitution is the exact solution. That is FastScape's O(n) algorithm.*
+
+### 2.3 Why not plain GMRES?
+
+GMRES (and every Krylov method) builds its answer from $\mathbf v, \mathbf A\mathbf v, \mathbf A^2\mathbf v, \dots$, one mat-vec per iteration, just like the cascade. With $\mathbf A = \mathbf I - \mathbf D$ these vectors only reach $k$ hops upstream after $k$ iterations, so without a preconditioner GMRES also needs about $L$ iterations. Restarted GMRES(30) throws its basis away every 30 iterations, before the water has crossed the domain, and stalls (table below). The preconditioner, not the Krylov method, is what removes the dependence on $L$.
+
+### 2.4 Convergence (126k-node rough cone, serial)
+
+| Receivers | Solver | Iterations | Wall time |
+|---|---|---|---|
+| 1 | Richardson, no PC (= the cascade) | 267 | 172 ms |
+| 1 | Richardson, Jacobi | 267 | 184 ms |
+| 1 | **Richardson, block-Jacobi ILU(0)** (uwsp) | **1** | **5 ms** |
+| 1 | GMRES, block-Jacobi ILU(0) | 1 | 5.5 ms |
+| 1 | GMRES(30), no PC | did not converge (600) | 1443 ms |
+| 1 | preonly, LU | 1 | 43 ms (factorisation) |
+| 3 | Richardson, no PC (= the cascade) | 360 | 386 ms |
+| 3 | **Richardson, block-Jacobi ILU(0)** (uwsp) | **40** | **98 ms** |
+| 3 | GMRES, block-Jacobi ILU(0) | 30 | 129 ms |
+| 3 | GMRES(30), no PC | did not converge | 1651 ms |
+| 3 | preonly, LU | 1 | 342 ms |
+
+How to read it:
+
+- **Jacobi = no PC**, as predicted: the diagonal is all ones.
+- **ILU(0) wins over exact LU.** LU is exact (1 iteration) but its factorisation creates all the fill-in, and costs 3–9× more than a few cheap ILU(0) iterations (43 vs 5 ms, 342 vs 98 ms).
+- **Three receivers** need more iterations for every method: the paths are longer in hops (360 vs 267) and ILU(0) drops more fill (40 vs 1).
+
+![Fig. 3](figures/flow_convergence.png)
+
+*Fig. 3. Residual histories.*
+
+- **Cascade.** Unpreconditioned Richardson's residual grows, then collapses in one step once the flux has reached the outlets. This is the finite power series of §1.5.
+- **Restarted GMRES without a preconditioner.** It stalls (§2.3).
+- **Preconditioned solves.** They converge in a handful of iterations.
+
+### 2.5 Benchmark B6: cascade vs KSP in uwsp
+
+**Drainage area, cold start** (B1.2 dome).
+
+| Receivers | Nodes | Cascade mat-vecs | KSP iterations | Cascade | KSP | Speed-up |
+|---|---|---|---|---|---|---|
+| 1 | 8,012 | 72 | 5 | 3.5 ms | 1.1 ms | 3.3 |
+| 1 | 31,731 | 124 | 8 | 28 ms | 4.6 ms | 6.1 |
+| 1 | 126,294 | 218 | 15 | 258 ms | 35 ms | 7.5 |
+| 1 | 257,612 | 319 | 22 | 848 ms | 99 ms | 8.6 |
+| 3 | 8,012 | 99 | 17 | 7.0 ms | 2.6 ms | 2.7 |
+| 3 | 257,612 | 410 | 51 | 1284 ms | 268 ms | 4.8 |
+
+- **Cascade iterations grow like $\sqrt{\text{nodes}}$.** On a 2-D mesh, 4× the nodes halves $\Delta x$ and doubles the number of hops along a river: 8k → 32k → 126k nodes gives 72 → 124 → 218.
+- **KSP iterations grow slowly** (5 → 22). They come from ILU(0)'s dropped fill, not from the length of the rivers.
+- **The speed-up therefore grows with resolution**: 3× at 8k nodes, 9× at 258k.
+- On 2 ranks: 5–6× faster with one receiver, 2–3× with three.
+
+**100 kyr landscape run** (31,731 nodes, 55 steps, 440 calls).
+
+| Solver | Mean iterations / call | Time in `cumulative_flow` | Whole run | Max $\lvert h - h_\text{cascade}\rvert$ |
+|---|---|---|---|---|
+| cascade | 124.2 | 18.25 s (41 %) | 44.8 s | — |
+| KSP, cold | 7.9 | 3.30 s (11 %) | 29.8 s | 2e-13 m |
+| KSP, warm (default) | 5.0 | 2.76 s (10 %) | 29.0 s | 5e-13 m |
+
+The warm start saves a further 3 iterations per call: between steps most receivers do not change, so the previous answer is already close.
+
+![B6](../examples/Benchmarks/figures_benchmarks/B6_flow_solver_np1.png)
+
+**Where the time goes now.** Once the solver is fast, **90 % of the run is elsewhere**, mostly in rebuilding the flow network after each height change. That is the subject of section 3.
+
+### 2.6 Side-by-side summary
+
+| | Cascade (Quagmire) | KSP (uwsp default) |
+|---|---|---|
+| Equation | $\sum_n\mathbf D^n\mathbf v$ | $(\mathbf I-\mathbf D)\mathbf a = \mathbf v$ |
+| Algorithm | repeated mat-vec (unpreconditioned Richardson) | Richardson + block-Jacobi ILU(0), warm start |
+| One iteration moves water | one hop | across a whole rank's part of the mesh |
+| Iterations | $L$ (longest path, grows as $1/\Delta x$) | cut crossings + ILU(0) defects (1–50) |
+| Setup per network | none | $\mathbf I-\mathbf D$ (MatAXPY) + ILU(0) factorisation |
+| Communication | halo exchange + global reduction every hop | per iteration, but far fewer iterations |
+| Memory | $\mathbf D$ + 3 vectors | $\mathbf D$, $\mathbf A$, ILU factor + Richardson vectors |
+| Robustness | always converges in $L$ steps | converges here; falls back to the cascade otherwise |
+| Uphill (`uphill=True`) | uses a transposed copy of $\mathbf D$ | $\mathbf I - \mathbf D^T$ (cached) |
+| Same result | reference | to $10^{-11}$ or better |
+| Analogues | Quagmire | IDA (Richardson et al. 2014), goSPL (FGMRES + bjacobi, warm start) |
+
+**goSPL for comparison** (NM6, `examples/Benchmarks_NM/`). goSPL solves the same equation the same way (FGMRES + block-Jacobi, warm start). On a 2.6k-node mesh its flow KSP is only 5 % of the run, while its priority-flood depression filling is 59 %. In both codes the accumulation solve is cheap; the expensive part is what surrounds it: sink routing in goSPL, the network rebuild in uwsp (§3).
+
+### 2.7 How the uwsp KSP solver differs from IDA
+
+**Same equation, same idea.** IDA (Richardson, Hill & Perron 2014) and uwsp both solve $(\mathbf I - \mathbf D)\,\mathbf a = \mathbf v$ (IDA writes $\mathbf W = \mathbf D^T$) with PETSc Krylov iterations, and both rely on a preconditioner to bring the iteration count down from $L$ to a handful. uwsp's solver is essentially **IDA's plain version with a cheaper preconditioner**. It does not yet have IDA's main speed-up, **hybrid IDA**.
+
+| | IDA (Richardson, Hill & Perron 2014) | uwsp `flow_solver="ksp"` |
+|---|---|---|
+| **Local solve on each rank** | Hybrid IDA walks each partition's rivers in flow order (upstream first): the exact local answer in one O(n) pass | Block-Jacobi with ILU(0) on the nodes in **mesh order**: approximate, because ILU(0) drops the fill entries (§2.2) |
+| **What is iterated** | Only a small reduced system for the nodes fed by water crossing partition boundaries, then one more local sweep | The full system for every node, by Richardson iteration |
+| **Iterations** | Set only by how many partition boundaries the rivers cross; 1 in serial | Boundary crossings + extra iterations from ILU(0)'s dropped entries: 1–15 with one receiver, 40–50 with three |
+| **Flow routing** | Single-flow (D8) rasters in the paper | Unstructured triangle or sphere meshes, 1–N receivers with MFD weights |
+| **Use case** | Hydrology on a fixed DEM: a single solve per DEM; a warm start is suggested for landscape models | Landscape evolution coupled to underworld3: the network is rebuilt after every height change, and each quantity has its own warm start |
+| **Implementation** | Dedicated code with an explicit graph traversal | A standard PETSc KSP and preconditioner on uwsp's $\mathbf D$; changeable through `uwsp_flow_` options; falls back to the cascade if it fails |
+
+**What closing the gap would take.** Number each rank's nodes in flow order (a local topological sort) before factorising. $\mathbf I - \mathbf D$ is then triangular on each rank, so ILU(0) becomes exact: this is IDA's local sweep in matrix form, and iterations would only be needed where rivers cross ranks (§3.4, "hybrid IDA"). It would also make an implicit stream-power step possible.
+
+**Does it matter now?** In serial with one receiver uwsp already converges in about 1 iteration, so the gain is mainly for multiple receivers and many ranks. Even then, the accumulation solve is only about 8 % of a network rebuild; the larger costs are writing results into the underworld3 mesh variables (about 45 %) and sorting the neighbours (about 20 %), §3.1.
+
+---
+
+## 3. Why the network rebuild is slow in uwsp
+
+Every change of the topography (`set_topography`, `deform_topography`, `_set_height`, each half of a mid-point erosion step, each diffusion step, each pit-filling pass) runs `_rebuild_flow_routing`:
+
+```
+h      ← topography (P1 MeshVariable → graph array, by coordinate permutation)
+r_k(i) ← N steepest neighbours of every node     (_build_down_neighbour_arrays)
+D_k    ← adjacency matrix of each receiver rank   (_build_adjacency_matrices: CSR assembly + transpose)
+D      ← Σ_k diag(w_k) D_k                        (_build_downhill_matrix: weights, diagonalScale, MatAXPY)
+A      ← (I − D)⁻¹ · area                         (cumulative_flow: operator + ILU + solve)
+S      ← |∇h| at nodes                             (nodal_gradient, area-weighted cell gradients)
+write upstream_area, slope (and topography, mask) back into uw3 MeshVariables
+```
+
+### 3.1 Where the time goes (profiled; rough cone, serial)
+
+| Stage | N = 1, 31.7k nodes | N = 1, 126k nodes | N = 3, 126k nodes |
+|---|---|---|---|
+| **Write MeshVariables** (graph → uw3 P1 vectors) | 59 ms (50 %) | 189 ms (49 %) | 206 ms (41 %) |
+| **Sort neighbours** (receivers) | 24 ms (21 %) | 88 ms (23 %) | 103 ms (20 %) |
+| Assemble adjacency matrices + transpose | 2.6 ms (2 %) | 8 ms (2 %) | 29 ms (6 %) |
+| Weights + sum into $\mathbf D$ | 5 ms (4 %) | 16 ms (4 %) | 71 ms (14 %) |
+| Accumulate area ($\mathbf I-\mathbf D$, ILU setup, solve) | 9 ms (8 %) | 31 ms (8 %) | 38 ms (7 %) |
+| Nodal slope | 9 ms (7 %) | 25 ms (6 %) | 27 ms (5 %) |
+| Other (halo syncs, graph values, low/outflow points) | 10 ms (8 %) | 30 ms (8 %) | 34 ms (7 %) |
+| **Total per height change** | **118 ms** | **387 ms** | **506 ms** |
+
+The same stages, compared with what fastscapelib and Landlab spend on routing + accumulation at the same size:
+
+![Fig. 4](figures/rebuild_breakdown.png)
+
+*Fig. 4. One network rebuild in uwsp, against route + accumulate in fastscapelib (on the uwsp triangles) and Landlab (355 × 355 raster), all at ~126k nodes, serial.*
+
+| Code, ~126k nodes | Route + accumulate per height change |
+|---|---|
+| uwsp, N = 1 (full rebuild) | 390 ms |
+| uwsp, N = 3 (full rebuild) | 470–510 ms |
+| fastscapelib `TriMesh`, single flow | 28 ms |
+| fastscapelib `TriMesh`, single flow + MST sink resolver | 28–30 ms |
+| fastscapelib `TriMesh`, multiple flow ($S^1$) | 64–70 ms |
+| Landlab raster, D8 (`FlowAccumulator`) | 28–31 ms |
+| Landlab raster, MFD (`FlowAccumulator`) | 706–736 ms |
+
+### 3.2 The reasons, stage by stage
+
+1. **Writing results into underworld3 MeshVariables (≈ 40–50 %).**
+   - uwsp keeps its graph on a cloned PETSc DM with its own P1 section, and copies every result back into uw3 MeshVariables (`topography`, `upstream_area`, `slope`, and `mask` with a sea level) by a coordinate-matched permutation.
+   - Each assignment goes through uw3's array callback: `__setitem__` → `_flush_canonical_to_petsc` → `pack_raw_data_to_petsc`. That costs about 63 ms per scalar field of 126k nodes, three times per rebuild.
+   - The cost is in the uw3 data layer, not in the flow algorithm. fastscapelib and Landlab write into plain NumPy arrays.
+2. **Sorting the neighbours in NumPy (≈ 20 %).**
+   - The receivers come from `np.lexsort` over a padded (nodes × max-degree) array.
+   - For the steepest rule each rebuild first recomputes every neighbour distance ($\lVert\mathbf x_j - \mathbf x_i\rVert$ for all edges), although the mesh does not move, and a slope array.
+   - This creates several large temporaries and a full sort of every row, where $N = 1$ needs only an `argmax`.
+   - fastscapelib loops over each node's neighbours in C++, with distances computed once when the grid is built, and keeps the best one or the downslope set.
+3. **Rebuilding PETSc matrices from scratch (≈ 6–20 %, growing with N).**
+   - For every receiver rank $k$ a new AIJ matrix is created, filled from CSR, transposed, copied, scaled by the weights and added into $\mathbf D$. The MatAXPY calls have different nonzero patterns, so they allocate.
+   - The pattern of $\mathbf D$ changes only where receivers change, which is usually a small fraction of the nodes per step, but it is rebuilt entirely.
+   - fastscapelib and Landlab store receivers as integer arrays and never form a matrix.
+4. **The accumulation itself (≈ 8 %).** This is already fast: B6 and §2. It includes forming $\mathbf I - \mathbf D$ and the ILU(0) factorisation, which are repeated whenever the network changes.
+5. **Slope and halo exchanges (≈ 15 %).**
+   - The nodal gradient (einsum over triangles) and several `_sync` ghost updates (`localToGlobal`/`globalToLocal`) run every rebuild, even when the caller does not need them.
+   - In FastScape the slope of the SPL is computed on the fly along the receiver edge.
+
+### 3.3 How fastscapelib and Landlab do the same job
+
+| Step | uwsp | fastscapelib (FastScape) | Landlab |
+|---|---|---|---|
+| Neighbours, distances | from the DMPlex once; **distances recomputed every rebuild** | precomputed per grid (`neighbors_indices`, `neighbors_distances`) | grid links, precomputed lengths |
+| Receivers | NumPy `lexsort` over all neighbours, N steepest/lowest | C++ loop: steepest (single) or all downslope (multi, $S^p$) | Cython/NumPy over links: steepest (D8/D4), MFD over links |
+| Ordering | none (the matrix holds the graph) | **stack / topological order** (DFS from base levels) | stack via Cython `make_ordered_node_array` |
+| Accumulation | **solve** $(\mathbf I-\mathbf D)\mathbf a = \mathbf v$ (PETSc KSP, block-Jacobi ILU) | one reverse traversal of the stack, O(n) | one reverse traversal (Cython), O(n); slower MFD path |
+| Depressions | separate swamp / patch fill calls (not in the step) | in the step: MST or priority-flood resolver | `DepressionFinderAndRouter` or `PriorityFloodFlowRouter` |
+| Storage | PETSc AIJ matrices + uw3 MeshVariables | integer receiver/donor arrays + weights | node fields (NumPy) |
+| Parallelism | **MPI, distributed** (graph on a 1-cell-overlap DM) | serial (shared memory) | serial |
+| Extra work per change | writes to uw3 fields, slope field, halo syncs | none | field updates (NumPy) |
+
+**In short.** FastScape and Landlab solve the same equation by putting the nodes in flow order and sweeping once. That is exactly the triangular solve of Fig. 2 (right), with no matrix and no Python in the loop. uwsp keeps a distributed matrix formulation because the mesh is distributed over MPI and must couple with underworld3. Upstream sweeps do not parallelise well across ranks: Wallis et al.; IDA §2.4. The price is paid in matrix assembly, in Python-level sorting, and above all in the copies into uw3 fields.
+
+### 3.4 What would make the rebuild cheaper (not yet done)
+
+| Change | Expected effect (126k nodes, N = 1) |
+|---|---|
+| Write MeshVariables lazily, or straight into the PETSc local vector, bypassing the array callback; skip unchanged fields (`topography` is already known) | −150 to −190 ms (about half the rebuild) |
+| Cache neighbour distances; use `argmax` instead of `lexsort` for N = 1 (`argpartition` for N > 1) | −60 to −80 ms |
+| Keep the CSR pattern of $\mathbf D$ for N = 1 (one entry per column) and update the values in place; rebuild $\mathbf I-\mathbf D$ the same way | −10 to −20 ms (more for N = 3) |
+| Order each rank's nodes topologically (local stack) so ILU(0) is exact: "hybrid IDA" | KSP 1–2 iterations + cut crossings; also an implicit stream-power step |
+| Compute the nodal slope only when a model asks for it | −25 ms |
+
+Together these could bring a rebuild from about 390 ms to about 100 ms: within 3–4× of fastscapelib's serial C++ traversal, while staying distributed.
+
+---
+
+## References
+
+- Braun, J., Willett, S. D. (2013). *Geomorphology* 180–181, 170–179.
+- Moresi, L., Mather, B., Beucher, R. (2018). Localising feedback mechanisms in eroding landscapes.
+- Richardson, A., Hill, C. N., Perron, J. T. (2014). IDA. *Water Resources Research* 50, 4110–4130.
+- Cordonnier, G., Bovy, B., Braun, J. (2019). *Earth Surface Dynamics* 7, 549–562.
+- Barnhart, K. R. et al. (2020). Landlab v2.0. *Earth Surface Dynamics* 8, 379–397.
+- goSPL technical guide (flow accumulation: FGMRES + block Jacobi, warm start): gospl.readthedocs.io.
