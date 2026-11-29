@@ -45,7 +45,7 @@ Three choices changed in uwsp. The defaults are now slope-based and the new solv
 |---|---|---|---|
 | Receivers | `neighbour_rule="height"`: the $N$ **lowest** neighbours | `"slope"`: the $N$ **steepest** (drop / edge length) | B1, B1.2, B3, B5 |
 | Slope in stream power | `slope="nodal"`: `sp.slope`, centred P1 gradient | `"downstream"`: drop to the steepest receiver / distance (upwind bed slope) | B4, B5 |
-| Solving $(\mathbf I-\mathbf D)\mathbf a=\mathbf v$ | `flow_solver="cascade"`: $\sum_n \mathbf D^n\mathbf v$, one mat-vec per hop of the longest river | `"ksp"`: PETSc Richardson + block-Jacobi ILU(0), warm-started (IDA, Richardson et al. 2014) | B6 |
+| Solving $(\mathbf I-\mathbf D)\mathbf a=\mathbf v$ | `flow_solver="cascade"`: $\sum_n \mathbf D^n\mathbf v$, one mat-vec per hop of the longest river | `"ksp"`: PETSc Richardson + block Jacobi, warm-started (IDA, Richardson et al. 2014); the block solve is an exact flow-order sweep on one rank, ILU(0) on several (`flow_pc="auto"`) | B6, B7 |
 
 To reproduce Quagmire exactly:
 
@@ -93,7 +93,8 @@ In incised channels the nodal slope also measures the valley walls rather than t
 | **B3** | catchment delineation | straight ridges; Voronoi cells | misclassified area 1.36 % → **0.43 %**, 0.52 % → **0.17 %** (lowest → steepest) |
 | **B4** | slope, diffusion, stream power, deposition | $\lvert\nabla h\rvert=2r$; sine decay; $h=U\min(t,x/K)$; slope–area law; $D/E=G/(1+G)$ | BDF2 order 2.02 after the `sp.diffuse` fix; downstream slope stable (order 0.96); law to 1e-4; $D/E$ to 1e-15 |
 | **B5** | slope and receiver choices | as above | nodal slope unstable at every Courant number; downstream stable to C = 1 |
-| **B6** | flow solver | KSP vs cascade (same equations) | agree to ≤1e-11; 4–9× faster per solve; 100 kyr run 45 s → 29 s |
+| **B6** | flow solver | KSP vs cascade (same equations) | agree to ≤1e-11; 4–30× faster per solve; one KSP iteration with the topological block solve (1 rank) |
+| **B7** | network rebuild | former implementation (same receivers and matrix) | identical networks; rebuild 3.5–5× cheaper (1 rank), 2–2.5× (2 ranks); 100 kyr B6 run 22.8 s → 3.1 s |
 
 ### 2.1 Flow accumulation and neighbours (B1, B1.2)
 
@@ -152,14 +153,29 @@ In incised channels the nodal slope also measures the valley walls rather than t
 | 126,294 | 218 | 15 | 254 ms | 31 ms |
 | 257,612 | 319 | 22 | 835 ms | 97 ms |
 
+With three receivers ILU(0) needs 25–51 iterations; the exact flow-order block solve (default on one rank since 2026-11-29) needs 1 at every size: 17 ms instead of 74 ms at 126k nodes (B6, rerun 2026-11-29).
+
 **100 kyr landscape run, 31,731 nodes.**
 
 | | time in `cumulative_flow` | whole run |
 |---|---|---|
-| 1 rank: cascade → KSP | 18.3 s → 2.8 s | 44.8 s → 29.0 s |
-| 2 ranks: cascade → KSP | 9.1 s → 1.7 s | 23.8 s → 15.6 s |
+| 1 rank: cascade → KSP (2026-11-18, former rebuild) | 18.3 s → 2.8 s | 44.8 s → 29.0 s |
+| 2 ranks: cascade → KSP (2026-11-18, former rebuild) | 9.1 s → 1.7 s | 23.8 s → 15.6 s |
+| 1 rank, after the rebuild changes (2026-11-29, B7) | 1.8 s | 3.1–3.4 s (22.8 s with the former rebuild on the same machine) |
 
 The heights are identical to 1e-12 m.
+
+### 2.5 Network rebuild (B7)
+
+![B7](figures/figures_benchmarks/B7_rebuild_cost_np1.png)
+
+The changes listed in `docs/Flow_solver_KSP_vs_cascade.md` §3.4: direct writes into the MeshVariables' PETSc vectors, cached neighbour distances and `argmax` receivers, one CSR assembly of the downhill matrix (in place when the receivers are unchanged), the exact block solve, and `upstream_area` / `slope` filled when read. The networks are identical to before.
+
+| | former rebuild | now |
+|---|---|---|
+| 126k nodes, one receiver | 330 ms | 65–83 ms |
+| 126k nodes, three receivers | 458 ms | 116–128 ms |
+| 2 ranks, 32k nodes, one / three receivers | 43 / 63 ms | 10–17 / 23–32 ms |
 
 ---
 
@@ -172,7 +188,7 @@ The heights are identical to 1e-12 m.
 | `examples/WorkedExamples/` | Quagmire WEx1–WEx7: NZ, Australia, Tasmania (9″ GA DEM, about 1.2 M points), catchments in 3 projections, global models, spherical Australia, stored meshes, diffusion | all 12 run as scripts at reduced size |
 | `examples/Update/` | `ErosionDepositionPrecipitation`: Ex8P tutorial; Australia monsoon landscapes | new |
 | `examples/Coupling/` | uw3 Stokes + uwsp: 3-D box (Ex1) and spherical shell (Ex2), sticky air | new |
-| `examples/Benchmarks/` | B1–B6 above | new |
+| `examples/Benchmarks/` | B1–B7 above | new |
 
 **Monsoon study** (`Update/Australia-Monsoon-Landscapes`, run with the old nodal/height rules):
 
@@ -187,7 +203,7 @@ The heights are identical to 1e-12 m.
 
 ## 4. Tests
 
-`pytest tests/` and `mpiexec -n 2 pytest tests/`: 57 pass in serial; 53 pass and 4 serial-only tests are skipped on 2 ranks. Every test checks a closed-form or conservation baseline.
+`pytest tests/` and `mpiexec -n 2 pytest tests/`: 79 pass in serial; 75 pass and 4 serial-only tests are skipped on 2 ranks (2026-11-29). Every test checks a closed-form or conservation baseline.
 
 | File | What it checks |
 |---|---|
@@ -195,6 +211,7 @@ The heights are identical to 1e-12 m.
 | `test_uwsp_precipitation.py` | `sp.diffuse` keeps external changes; point-cloud meshes; stream power by hand (both slopes); $P^d$ scaling; Yuan sediment conservation; wet-season scaling |
 | `test_coupling.py` | coupling tests A–H: transfer exactness, partition independence (1, 2, 4 ranks), volume budgets with and without pit filling, sticky air and ALE, box and sphere |
 | `test_benchmarks.py` | fast versions of B1–B6: steepest rule and downstream slope on a plane, crater spill level, Yuan ratio, BDF2 order through `sp.diffuse`, kinematic wave, drainage fractions, defaults, KSP = cascade |
+| `test_uwsp_rebuild.py` | the rebuild of B7: receivers = full sort (both rules, 1–4 receivers, flats); downhill matrix = former assembly, also when updated in place; topological block solve = ILU(0) = cascade, one iteration in serial; `upstream_area` / `slope` never stale; direct writes = `.array` writes |
 
 **Against the original Quagmire.**
 
@@ -214,12 +231,12 @@ The heights are identical to 1e-12 m.
 | local-equilibrium deposition `∫up ε dA` (a rate times an area) | not mass conserving | ported unchanged, flagged |
 | lowest-neighbour receivers | zig-zag and spiral flow paths, divides misplaced (§1.3) | steepest-neighbour default |
 | centred nodal slope in explicit stream power | unstable (B4, B5) | downstream-slope default |
-| cascade flow accumulation | iterations grow with the longest river | KSP default (B6) |
+| cascade flow accumulation | iterations grow with the longest river | KSP default (B6); exact flow-order block solve (B6, B7) |
 | uw3 `Diffusion` restarts from its stored history | erosion between solves silently undone in every LEM loop | `sp.diffuse`; BDF2 kept second order |
 
 **Open items.**
 
-- Hybrid IDA: a flow-ordered local solve.
+- Hybrid IDA's reduced boundary system (the flow-ordered local solve is in; in parallel the iterations are set by partition crossings).
 - The Yuan sediment-flux sweep could use the same KSP.
 - Building a 258k-node surface on 2 ranks is slow (`mesh_from_points` and the graph build).
 - An unbiased upwind slope (D∞-type).

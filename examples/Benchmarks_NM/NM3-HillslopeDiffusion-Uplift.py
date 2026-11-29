@@ -128,9 +128,10 @@ for label, e in conv.items():
 # accurate in time than the split ADI step.
 #
 # **Cost.** fastscapelib's ADI is a tridiagonal sweep in C++ (0.15 s for 300 steps
-# on 10k nodes). uwsp takes 160 s: each step does a PETSc FE solve plus a rebuild
-# of the flow network after the uplift. This test does not need the network, but
-# uwsp always rebuilds it when the topography changes.
+# on 10k nodes). uwsp takes 126 s (160 s before the faster rebuild of 2026-11-29):
+# each step does a PETSc FE solve, which is now most of the cost, plus a rebuild of
+# the flow network after the uplift. This test does not need the network, but uwsp
+# always rebuilds it when the topography changes.
 
 # %% [markdown]
 # ## Figure

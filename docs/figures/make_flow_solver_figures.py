@@ -111,14 +111,20 @@ for N in (1, 3):
     sp.dm.localToGlobal(sp.lvec, b)
     for label, ksp_type, pc in (("Richardson, no PC (= cascade)", "richardson", "none"),
                                 ("Richardson, Jacobi", "richardson", "jacobi"),
-                                ("Richardson, block-Jacobi ILU(0) (uwsp default)", "richardson", "bjacobi"),
+                                ("Richardson, block-Jacobi ILU(0) (former uwsp default)", "richardson", "bjacobi"),
+                                ("Richardson, topological block solve (uwsp default)", "richardson", "topological"),
                                 ("GMRES(30), no PC", "gmres", "none"),
                                 ("GMRES, block-Jacobi ILU(0)", "gmres", "bjacobi"),
                                 ("preonly, LU", "preonly", "lu")):
         ksp = PETSc.KSP().create()
         ksp.setOperators(op)
         ksp.setType(ksp_type)
-        ksp.getPC().setType(pc)
+        if pc == "topological":                  # exact block solve in flow order (uwsp._flowpc)
+            from uwsp._flowpc import TopologicalBlockPC
+            ksp.getPC().setType(PETSc.PC.Type.PYTHON)
+            ksp.getPC().setPythonContext(TopologicalBlockPC(sp))
+        else:
+            ksp.getPC().setType(pc)
         ksp.setNormType(PETSc.KSP.NormType.UNPRECONDITIONED if ksp_type != "preonly" else PETSc.KSP.NormType.NONE)
         ksp.setTolerances(rtol=1e-12, atol=0.0, max_it=600)
         res = []
@@ -160,6 +166,7 @@ def profile_rebuild(N, dx, repeats=3):
     pr.enable()
     for k in range(repeats):
         sp._set_height(h * (1 + 1e-7 * (k + 2)))
+        sp.upstream_area, sp.slope           # filled on access: include them, as a model reading them would
     pr.disable()
     st = pstats.Stats(pr).stats
     cum = {}
@@ -168,13 +175,12 @@ def profile_rebuild(N, dx, repeats=3):
     g = lambda f: cum.get(f, 0.0) / repeats
     stages = {
         "write MeshVariables (graph → uw3 P1 vectors)": g("_write_variable"),
-        "sort neighbours (receivers)": g("_build_down_neighbour_arrays"),
-        "assemble adjacency matrices + transpose": g("_build_adjacency_matrices") - g("_build_down_neighbour_arrays"),
-        "weights + sum into D": g("_build_downhill_matrix") - g("_build_adjacency_matrices"),
-        "accumulate area (I − D build + PC setup + solve)": g("cumulative_flow"),
+        "receivers (argmax passes)": g("_build_down_neighbour_arrays"),
+        "weights + CSR assembly of D^T, I − D^T, transpose": g("_build_downhill_matrix") - g("_build_down_neighbour_arrays"),
+        "accumulate area (levels + topological block solve)": g("cumulative_flow"),
         "nodal slope": g("nodal_gradient"),
     }
-    total = g("_set_height")
+    total = g("_set_height") + g("upstream_area") + g("slope")
     stages["other (sync, graph values, low points, ...)"] = total - sum(stages.values())
     return sp.npoints, total, stages, sp
 

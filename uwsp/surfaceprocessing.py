@@ -55,6 +55,7 @@ import underworld3 as uw
 
 
 from . import _topology
+from ._flowpc import FlowLevels, TopologicalBlockPC
 
 
 class SurfaceProcesses(abc.ABC):
@@ -132,6 +133,29 @@ class Quagmire(SurfaceProcesses):
         (e.g. ``-uwsp_flow_ksp_type gmres``). Set ``sp.flow_warm_start = False``
         to start every solve from zero; ``sp.flow_stats`` counts solves,
         iterations and cascade fallbacks.
+    flow_pc : {"auto", "topological", "ilu"}, default="auto"
+        Block-Jacobi sub-solve of the KSP. ``"topological"``: each rank solves
+        its block exactly, sweeping its nodes in flow order (hybrid IDA,
+        :mod:`uwsp._flowpc`), so the KSP converges in one iteration in serial;
+        in parallel it needs one more iteration per partition boundary that a
+        river crosses. ``"ilu"``: PETSc's ILU(0) in mesh order (the earlier
+        default; 1-50 iterations in serial). ``"auto"``: ``"topological"`` on one
+        rank, ``"ilu"`` on several, where rivers that zig-zag along partition
+        cuts set the iterations of both and ILU(0)'s compiled application is
+        cheaper than the numpy sweep (examples/Benchmarks/B6, B7).
+
+    Notes
+    -----
+    **Rebuild cost** (docs/Flow_solver_KSP_vs_cascade.md, section 3). After
+    each height change the network is rebuilt with: cached neighbour distances;
+    receivers by ``argmax`` passes instead of a full sort; one CSR assembly of
+    :math:`\mathbf D^T` and one transpose (values updated in place when the
+    receivers have not changed); direct writes into the PETSc vectors of the
+    MeshVariables. ``upstream_area`` and ``slope`` are filled *on access*: the
+    graph arrays are kept and written into the MeshVariables (and the nodal
+    slope computed) only when the attribute is read or a uwsp model evaluates
+    them. Call :meth:`refresh_fields` before handing ``mesh.vars`` to code that
+    reads the variables without going through these attributes.
 
     Attributes
     ----------
@@ -158,7 +182,8 @@ class Quagmire(SurfaceProcesses):
     """
 
     def __init__(self, mesh, downhill_neighbours=2, outflow_boundaries=None, base_level=None,
-                 slope_method="nodal", verbose=False, neighbour_rule="slope", flow_solver="ksp"):
+                 slope_method="nodal", verbose=False, neighbour_rule="slope", flow_solver="ksp",
+                 flow_pc="auto"):
         super().__init__(mesh)
         if mesh.dim != 2:
             raise ValueError(
@@ -177,12 +202,27 @@ class Quagmire(SurfaceProcesses):
         if flow_solver not in ("ksp", "cascade"):
             raise ValueError(f"flow_solver must be 'ksp' or 'cascade', got {flow_solver!r}")
         self.flow_solver = flow_solver
-        # KSP state: the operators I - D and I - D^T are rebuilt when downhillMat changes;
+        # KSP state: I - D^T is assembled with the network and I - D is its transpose;
         # previous solutions are kept per warm-start key
         self._flow_ksp = {}
+        self.flow_pc = flow_pc
         self._flow_ops = {}
-        self._flow_source = None
         self._flow_guess = {}
+        # network state: bumped by every rebuild; caches below are keyed on it
+        self._network_version = 0
+        self._receivers = None              # (N, npoints) receivers of the current network
+        self._U = None                      # D^T (rows: donors), assembled from CSR
+        self._IU = None                     # I - D^T
+        self._ops_version = -1
+        self._levels = None                 # FlowLevels of this rank's block
+        self._levels_version = -1
+        self._uphill1 = None
+        self._uphill1_version = -1
+        self._cached_points = {}
+        # lazily written fields: graph arrays kept until the MeshVariable is read
+        self._pending = {}
+        self._graph_cache = {}
+        self._subdm_cache = {}
         self.flow_stats = {"solves": 0, "iterations": 0, "fallbacks": 0}
         self.flow_warm_start = True        # use the warm_start keys of cumulative_flow
         self.verbose = verbose
@@ -191,23 +231,44 @@ class Quagmire(SurfaceProcesses):
 
         self._init_model()
 
+    @property
+    def flow_pc(self):
+        """Block-Jacobi sub-solve of the flow KSP: ``"auto"``, ``"topological"`` (exact) or ``"ilu"``."""
+        return self._flow_pc
+
+    @property
+    def flow_pc_in_use(self):
+        """The sub-solve ``flow_pc`` resolves to on this run (``"auto"``: topological on one rank)."""
+        if self._flow_pc == "auto":
+            return "topological" if self._mesh.dm.comm.size == 1 else "ilu"
+        return self._flow_pc
+
+    @flow_pc.setter
+    def flow_pc(self, value):
+        if value not in ("auto", "topological", "ilu"):
+            raise ValueError(f"flow_pc must be 'auto', 'topological' or 'ilu', got {value!r}")
+        self._flow_pc = value
+        for ksp in getattr(self, "_flow_ksp", {}).values():
+            ksp.destroy()
+        self._flow_ksp = {}
+
     # ------------------------------------------------------------------ setup
 
     def _init_model(self):
         mesh = self._mesh
 
         self.topography = uw.discretisation.MeshVariable("h", mesh, 1, degree=1, varsymbol=r"h")
-        self.slope = uw.discretisation.MeshVariable(
+        self._slope_var = uw.discretisation.MeshVariable(
             "slope", mesh, 1, degree=1, varsymbol=r"\left| \nabla h \right|"
         )
-        self.upstream_area = uw.discretisation.MeshVariable("A_up", mesh, 1, degree=1, varsymbol=r"A")
+        self._upstream_area_var = uw.discretisation.MeshVariable("A_up", mesh, 1, degree=1, varsymbol=r"A")
         self.nodal_area = uw.discretisation.MeshVariable("A_node", mesh, 1, degree=1, varsymbol=r"A_i")
         self.mask = uw.discretisation.MeshVariable("mask", mesh, 1, degree=1, varsymbol=r"\mathcal{M}")
 
         self._slope_solver = None
         if self.slope_method == "projection":
             grad_h = self.topography.gradient()
-            self._slope_solver = uw.systems.Projection(mesh, self.slope)
+            self._slope_solver = uw.systems.Projection(mesh, self._slope_var)
             # On a manifold the gradient has cdim (embedding) components and is
             # tangent to the surface, so the same sum gives the surface slope.
             self._slope_solver.uw_function = sympy.sqrt(sum(g**2 for g in grad_h))
@@ -258,6 +319,7 @@ class Quagmire(SurfaceProcesses):
             ghost_vertices = leaves[(leaves >= v_start) & (leaves < v_end)]
             ghost[dof[ghost_vertices - v_start]] = True
         self._owned = np.where(~ghost)[0]
+        self._owned_mask = ~ghost
 
         self.lgmap_col = dm.getLGMap()
         row = self.lgmap_col.indices.copy()
@@ -279,6 +341,17 @@ class Quagmire(SurfaceProcesses):
             edges, self.npoints
         )
         self.natural_neighbours_mask = self.natural_neighbours != -1
+        if not np.array_equal(self.natural_neighbours[:, 0], np.arange(self.npoints)):
+            raise RuntimeError("natural_neighbours must list each node itself in column 0")
+
+        # Geometry of every edge, computed once (the surface mesh does not move):
+        # neighbour distances, and the tie key that orders equal heights or slopes by
+        # position rather than by local node order (partition-independent networks).
+        weights = np.array([0.7548776662466927, 0.5698402909980532, 0.4301597090019468])
+        self._tie_key = self.coords @ weights[: self.coords.shape[1]]
+        self._nb_safe = np.where(self.natural_neighbours_mask, self.natural_neighbours, 0)
+        self._nb_distance = np.linalg.norm(self.coords[self._nb_safe] - self.coords[:, None, :], axis=2)
+        self._nb_tie = np.where(self.natural_neighbours_mask, self._tie_key[self._nb_safe], np.inf)
 
         area = _topology.nodal_area(dm, self._cells, self.npoints, coords=self.coords)
         self._tris, self._tri_area, self._tri_grad = _topology.triangle_geometry(self.coords, self._cells)
@@ -312,6 +385,8 @@ class Quagmire(SurfaceProcesses):
 
     def _sync(self, vector):
         """Fill the ghost entries of a graph-local array from their owners."""
+        if self.dm.comm.size == 1:
+            return np.array(vector, dtype=float, copy=True)        # serial: no ghosts
         self.lvec.setArray(vector)
         self.dm.localToGlobal(self.lvec, self.gvec)
         self.dm.globalToLocal(self.gvec, self.lvec)
@@ -327,12 +402,17 @@ class Quagmire(SurfaceProcesses):
         nvar = self.topography.coords_nd.shape[0]
         if isinstance(fn, uw.discretisation.MeshVariable) and fn.mesh is self._mesh \
                 and fn.degree == 1 and fn.num_components == 1:
+            cached = self._cached_graph_values(fn)
+            if cached is not None:
+                return cached
             values = np.asarray(fn.array[:, 0, 0])
         elif isinstance(fn, np.ndarray):
             values = fn.reshape(-1)
         elif np.isscalar(fn):
             values = np.full(nvar, float(fn))
         else:
+            # an expression may contain upstream_area or slope: make sure they are written
+            self.refresh_fields()
             if isinstance(fn, uw.discretisation.MeshVariable):
                 fn = fn.sym[0]
             values = self._nodal_values(fn)
@@ -390,10 +470,120 @@ class Quagmire(SurfaceProcesses):
         return np.broadcast_to(np.asarray(values, dtype=float), (coords.shape[0],)).copy()
 
     def _write_variable(self, variable, graph_values):
-        """Copy a graph-local array into a P1 scalar MeshVariable."""
-        values = np.array(variable.array[:, 0, 0])
-        values[self._var_index] = graph_values[self._owned]
-        variable.array[:, 0, 0] = values
+        """Copy a graph-local array into a P1 scalar MeshVariable.
+
+        Writes straight into the variable's PETSc local vector, with a cached
+        sub-DM for the ghost update. ``variable.array[...] = ...`` does the same
+        through underworld3's array callback, which builds a new sub-DM on every
+        write and costs ~60 ms per field at 126k nodes; it is the fallback when the
+        variable has units or the underworld3 internals differ.
+        """
+        try:
+            self._write_variable_fast(variable, graph_values)
+        except (AttributeError, TypeError):
+            values = np.array(variable.array[:, 0, 0])
+            values[self._var_index] = graph_values[self._owned]
+            variable.array[:, 0, 0] = values
+        self._remember_graph_values(variable, graph_values)
+
+    def _write_variable_fast(self, variable, graph_values):
+        if getattr(variable, "units", None) is not None or variable.num_components != 1:
+            raise AttributeError("not a plain scalar variable")
+        mesh = self._mesh
+        base = getattr(variable, "_base_var", variable)      # underworld3's EnhancedMeshVariable wraps it
+        base._set_vec(available=True)
+        mesh._dm_initialized = True
+        lvec = base._lvec
+        lvec.array[self._var_index] = graph_values[self._owned]
+        if mesh.dm.comm.size > 1:
+            key = (id(mesh.dm), base.field_id)
+            if key not in self._subdm_cache:
+                self._subdm_cache[key] = mesh.dm.createSubDM(base.field_id)
+            subdm = self._subdm_cache[key][1]
+            subdm.localToGlobal(lvec, base._gvec, addv=False)
+            subdm.globalToLocal(base._gvec, lvec, addv=False)
+        base._increment()
+        mesh._stale_lvec = True
+        for obj in (base, variable):
+            if hasattr(obj, "_on_data_changed"):
+                obj._on_data_changed()
+                break
+
+    # uwsp's own derived fields (mask, nodal area, drainage area, slope) are only
+    # written here, so their graph arrays can be reused until the variable changes
+    def _remember_graph_values(self, variable, graph_values):
+        if any(variable is v for v in self._derived_fields()):
+            # graph_values are synced by every caller (ghosts filled)
+            self._graph_cache[id(variable)] = (self._state_of(variable), np.array(graph_values, copy=True))
+
+    def _cached_graph_values(self, variable):
+        for name, var in (("upstream_area", self._upstream_area_var), ("slope", self._slope_var)):
+            if variable is var and name in self._pending:
+                if name == "slope" and self.slope_method == "projection":
+                    self._flush(name)          # a solve: write it, then read it below
+                    return None
+                return self._pending_values(name).copy()
+        entry = self._graph_cache.get(id(variable))
+        if entry is None or not any(variable is v for v in self._derived_fields()):
+            return None
+        state, values = entry
+        if state is None or state != self._state_of(variable):
+            return None
+        return values.copy()
+
+    @staticmethod
+    def _state_of(variable):
+        """underworld3's modification counter of a variable (None if it has none)."""
+        return getattr(getattr(variable, "_base_var", variable), "_state", None)
+
+    def _derived_fields(self):
+        return (self.mask, self.nodal_area, self._upstream_area_var, self._slope_var)
+
+    # ------------------------------------------------------- lazy fields
+
+    @property
+    def upstream_area(self):
+        """Drainage area, the upstream integral of 1 (MeshVariable, written on access)."""
+        self._flush("upstream_area")
+        return self._upstream_area_var
+
+    @property
+    def slope(self):
+        r""":math:`|\nabla h|` (MeshVariable), computed on access after a topography change."""
+        self._flush("slope")
+        return self._slope_var
+
+    def refresh_fields(self):
+        """Write every field that is filled on access (``upstream_area``, ``slope``) now.
+
+        Needed only before code that reads these MeshVariables without going
+        through the attributes, e.g. a checkpoint of ``mesh.vars``. Collective.
+        """
+        for name in list(self._pending):
+            self._flush(name)
+
+    def _pending_values(self, name):
+        """Graph array of a field that is filled on access (computes the nodal slope once)."""
+        if name == "slope" and self._pending.get("slope") is None and self.slope_method == "nodal":
+            gradient = _topology.nodal_gradient(self._height, self._tris, self._tri_area,
+                                                self._tri_grad, self.npoints)
+            self._pending["slope"] = self._sync(np.linalg.norm(gradient, axis=1))
+        return self._pending[name]
+
+    def _flush(self, name):
+        if name not in self._pending:
+            return
+        t = perf_counter()
+        if name == "slope" and self.slope_method == "projection":
+            del self._pending[name]
+            self._slope_solver.solve()
+            # The L2 projection of |grad h| can undershoot below zero near kinks.
+            self._slope_var.array[:, 0, 0] = np.maximum(np.asarray(self._slope_var.array[:, 0, 0]), 0.0)
+        else:
+            values = self._pending_values(name)
+            del self._pending[name]
+            self._write_variable(self._upstream_area_var if name == "upstream_area" else self._slope_var, values)
+        self._report(name, t)
 
     def _output_variable(self, name, output):
         if output is not None:
@@ -521,31 +711,30 @@ class Quagmire(SurfaceProcesses):
         count = self.natural_neighbours_count[graph_node]
         return self._var_indices(self.natural_neighbours[graph_node, 1:count])
 
-    def _rebuild_flow_routing(self):
+    def _rebuild_flow_routing(self, height=None):
+        """Rebuild the flow network after a height change.
+
+        ``height``: the synced graph-local heights when the caller already has
+        them (:meth:`_set_height`); otherwise they are read from ``topography``.
+        """
         t = perf_counter()
-        self._height = self._graph_values(self.topography)
+        self._height = self._graph_values(self.topography) if height is None else height
         if self.base_level is not None:
-            self.bmask = self._boundary_mask & (self._height > self.base_level)
-            self._write_variable(self.mask, self.bmask.astype(float))
+            bmask = self._boundary_mask & (self._height > self.base_level)
+            changed = not np.array_equal(bmask, self.bmask)
+            if self.dm.getComm().tompi4py().allreduce(changed, op=MPI.LOR):
+                self.bmask = bmask
+                self._write_variable(self.mask, self.bmask.astype(float))
         self._build_downhill_matrix()
-        self._report("downhill matrices", t)
+        self._network_version += 1
+        self._cached_points = {}
+        self._report("downhill matrices", t)        # receivers + matrices (+ the mask)
 
         t = perf_counter()
-        self._write_variable(self.upstream_area, self.cumulative_flow(self.area, warm_start="upstream_area"))
-        self.low_points = self._low_points()
-        self.outflow_points = self._outflow_points()
+        self._pending["upstream_area"] = self.cumulative_flow(self.area, warm_start="upstream_area")
         self._report("upstream area", t)
-
-        t = perf_counter()
-        if self.slope_method == "projection":
-            self._slope_solver.solve()
-            # The L2 projection of |grad h| can undershoot below zero near kinks.
-            self.slope.array[:, 0, 0] = np.maximum(np.asarray(self.slope.array[:, 0, 0]), 0.0)
-        else:
-            gradient = _topology.nodal_gradient(self._height, self._tris, self._tri_area,
-                                                self._tri_grad, self.npoints)
-            self._write_variable(self.slope, self._sync(np.linalg.norm(gradient, axis=1)))
-        self._report("slope", t)
+        # the slope is computed when it is first needed (``slope`` / a model asks for it)
+        self._pending["slope"] = None
 
     # -------------------------------------------------------- downhill matrix
 
@@ -559,97 +748,168 @@ class Quagmire(SurfaceProcesses):
         return matrix
 
     def _build_down_neighbour_arrays(self):
-        """The 1st..N-th lowest neighbour of each node (the node itself if it is lower)."""
+        """The 1st..N-th steepest (or lowest) neighbour of each node (the node itself if it is lower).
+
+        Each neighbour is the best remaining one of a row: a vectorised ``argmax``
+        over the (cached) slopes towards the neighbours, ties broken by the
+        coordinate key. N passes replace a full ``lexsort`` of every row and give
+        the same receivers.
+        """
         nodes = np.arange(self.npoints)
-        nheight = self._height[self.natural_neighbours]
-        nheight[~self.natural_neighbours_mask] = np.finfo(nheight.dtype).max
-        # Equal heights (flats, filled pits) are ordered by a key computed from
-        # the coordinates, not by the local node order, so that the flow
-        # network does not depend on the partition.
-        if not hasattr(self, "_tie_key"):
-            weights = np.array([0.7548776662466927, 0.5698402909980532, 0.4301597090019468])
-            self._tie_key = self.coords @ weights[: self.coords.shape[1]]
+        valid = self.natural_neighbours_mask
         if self.neighbour_rule == "slope":
-            # steepest descent: order the neighbours by the slope towards them
-            # (height drop / distance); the node itself has slope 0
-            distance = np.linalg.norm(self.coords[self.natural_neighbours] - self.coords[:, None, :], axis=2)
-            drop = self._height[:, None] - self._height[self.natural_neighbours]
-            slope = np.where(distance > 0.0, drop / np.where(distance > 0.0, distance, 1.0), 0.0)
-            slope[~self.natural_neighbours_mask] = -np.inf
-            order = np.lexsort((self._tie_key[self.natural_neighbours], -slope), axis=-1)
+            # steepest descent: the slope towards each neighbour (height drop / distance);
+            # the node itself (column 0) has slope 0
+            distance = self._nb_distance
+            drop = self._height[:, None] - self._height[self._nb_safe]
+            key = np.where(distance > 0.0, drop / np.where(distance > 0.0, distance, 1.0), 0.0)
         else:
             # Quagmire's rule: the lowest neighbours
-            order = np.lexsort((self._tie_key[self.natural_neighbours], nheight), axis=-1)
+            key = -self._height[self._nb_safe]
+        key[~valid] = -np.inf
 
-        # Rank of the node itself among its neighbours: if it is lower than the
-        # n-th neighbour, it has fewer than n downhill directions and the extra
-        # weight goes back to the steepest one.
-        self_rank = np.where(order == 0)[1]
+        picks = []
+        for _ in range(self._downhill_neighbours):
+            best = key.max(axis=1)
+            column = np.where(key == best[:, None], self._nb_tie, np.inf).argmin(axis=1)
+            picks.append(column)
+            key[nodes, column] = -np.inf
 
-        index1 = self.natural_neighbours[nodes, order[:, 0]]
+        # If the node itself is among its n best, it has fewer than n downhill
+        # directions and the extra weight goes back to the steepest one.
+        index1 = self.natural_neighbours[nodes, picks[0]]
         self.down_neighbour = {1: index1.astype(PETSc.IntType)}
+        self._down_column = {1: picks[0]}
+        failed = picks[0] == 0
         for n in range(2, self._downhill_neighbours + 1):
-            # A node never has more than (row width - 1) neighbours; past that
-            # every node falls back to its steepest direction below.
-            column = min(n - 1, order.shape[1] - 1)
-            index_n = self.natural_neighbours[nodes, order[:, column]]
-            failed = self_rank < n
-            index_n[failed] = index1[failed]
+            column = picks[n - 1]
+            failed = failed | (column == 0)
+            index_n = np.where(failed, index1, self.natural_neighbours[nodes, column])
             self.down_neighbour[n] = index_n.astype(PETSc.IntType)
+            self._down_column[n] = np.where(failed, picks[0], column)
 
         # Below base level the water has reached the sea: those nodes are sinks.
         if self.base_level is not None:
             sea = self._height <= self.base_level
             for n in self.down_neighbour:
                 self.down_neighbour[n][sea] = nodes[sea]
+                self._down_column[n][sea] = 0
 
-    def _build_adjacency_matrices(self):
-        self._build_down_neighbour_arrays()
-
-        self.adjacency = {}
-        self.uphill = {}
-        indptr = np.arange(0, self.npoints + 1, dtype=PETSc.IntType)
-        nodes = indptr[:-1]
-        data = np.ones(self.npoints)
-
-        for n in range(1, self._downhill_neighbours + 1):
-            data[self.down_neighbour[n] == nodes] = 0.0
-            matrix = self._adjacency_matrix_template()
-            matrix.assemblyBegin()
-            matrix.setValuesLocalCSR(indptr, self.down_neighbour[n], data)
-            matrix.assemblyEnd()
-            self.uphill[n] = matrix.copy()
-            self.adjacency[n] = matrix.transpose()
+    def _down_distance(self, k):
+        """Distance from each node to its (k+1)-th receiver (0 at sinks)."""
+        return self._nb_distance[np.arange(self.npoints), self._down_column[k + 1]]
 
     def _build_downhill_matrix(self):
-        self._build_adjacency_matrices()
+        """Receivers, routing weights and the downhill matrix of the current heights."""
+        t = perf_counter()
+        self._build_down_neighbour_arrays()
+        self._report("receivers", t)
+        t = perf_counter()
+        N = self._downhill_neighbours
+        nodes = np.arange(self.npoints)
 
-        weights = np.empty((self._downhill_neighbours, self.npoints))
-        for k in range(self._downhill_neighbours):
+        weights = np.empty((N, self.npoints))
+        for k in range(N):
             down = self.down_neighbour[k + 1]
-            slope = np.abs(self._height - self._height[down] + 1.0e-10) / (
-                1.0e-10 + np.linalg.norm(self.coords - self.coords[down], axis=1)
-            )
+            slope = np.abs(self._height - self._height[down] + 1.0e-10) / (1.0e-10 + self._down_distance(k))
             weights[k] = np.sqrt(slope)
         weights /= weights.sum(axis=0)
         # fraction of each node's flux sent to down_neighbour[k + 1] (graph-local)
         self.down_weights = weights.copy()
 
-        w = self.gvec.duplicate()
-        if self.downhillMat is not None:
-            self.downhillMat.destroy()
-        self.downhillMat = None
-        for k in range(self._downhill_neighbours):
-            self.lvec.setArray(weights[k])
-            self.dm.localToGlobal(self.lvec, w)
-            matrix = self.adjacency[k + 1].copy()
-            matrix.diagonalScale(R=w)
-            if self.downhillMat is None:
-                self.downhillMat = matrix
-            else:
-                self.downhillMat += matrix
+        receivers = np.stack([self.down_neighbour[k + 1] for k in range(N)])
+        values = np.where(receivers != nodes, weights, 0.0)
+        same = self._receivers is not None and self._receivers.shape == receivers.shape \
+            and np.array_equal(self._receivers, receivers)
+        same = bool(self.dm.getComm().tompi4py().allreduce(same, op=MPI.LAND))
+        self._assemble_network(receivers, values, reuse=same)
+        self._receivers = receivers
+        self._levels_receivers_same = same
+        self.flow_stats["pattern_reused"] = self.flow_stats.get("pattern_reused", 0) + int(same)
+        self._report("matrices", t)
+
+    def _assemble_network(self, receivers, values, reuse):
+        r"""Assemble :math:`\mathbf D^T` and :math:`\mathbf I - \mathbf D^T` from CSR, then :math:`\mathbf D`.
+
+        Row :math:`i` of :math:`\mathbf D^T` holds node :math:`i`'s receivers and
+        weights (``N`` entries, explicit zeros at sinks), so both matrices are
+        one ``MatSetValuesLocalCSR`` each, and the downhill matrix is one
+        transpose. When the receivers are those of the previous network the
+        nonzero pattern is unchanged: the values are overwritten in place and the
+        transpose reuses its matrix.
+        """
+        N, n = receivers.shape
+        cols = np.ascontiguousarray(receivers.T, dtype=PETSc.IntType).ravel()
+        vals = np.ascontiguousarray(values.T).ravel()
+        indptr = np.arange(0, n * N + 1, N, dtype=PETSc.IntType)
+        nodes = np.arange(n, dtype=PETSc.IntType)
+        cols_i = np.column_stack((nodes, receivers.T)).astype(PETSc.IntType).ravel()
+        vals_i = np.column_stack((np.ones(n), -values.T)).ravel()
+        indptr_i = np.arange(0, n * (N + 1) + 1, N + 1, dtype=PETSc.IntType)
+        add = PETSc.InsertMode.ADD_VALUES      # repeated receivers (fewer than N downhill directions) add up
+
+        if reuse and self._U is not None:
+            for matrix, (ip, c, v) in ((self._U, (indptr, cols, vals)), (self._IU, (indptr_i, cols_i, vals_i))):
+                matrix.zeroEntries()
+                matrix.setValuesLocalCSR(ip, c, v, addv=add)
+                matrix.assemble()
+            self._U.transpose(out=self.downhillMat)
+            return
+
+        for name in ("_U", "_IU", "downhillMat"):
+            matrix = getattr(self, name, None)
+            if matrix is not None:
                 matrix.destroy()
-        w.destroy()
+        self._U = self._adjacency_matrix_template(nnz=(N, N))
+        self._U.setValuesLocalCSR(indptr, cols, vals, addv=add)
+        self._U.assemble()
+        self._IU = self._adjacency_matrix_template(nnz=(N + 1, N))
+        self._IU.setValuesLocalCSR(indptr_i, cols_i, vals_i, addv=add)
+        self._IU.assemble()
+        self.downhillMat = self._U.transpose(PETSc.Mat())      # a new matrix (no argument: in place)
+        self._flow_ops = {}                     # the downhill operator is rebuilt from _IU on demand
+        for ksp in self._flow_ksp.values():
+            ksp.reset()
+
+    def _uphill_matrix(self):
+        """Steepest-descent tree, upwards: row i picks the value of node i's first receiver."""
+        if self._downhill_neighbours == 1:
+            return self._U                      # weights are 1 with one receiver
+        if self._uphill1_version != self._network_version:
+            if self._uphill1 is not None:
+                self._uphill1.destroy()
+            nodes = np.arange(self.npoints, dtype=PETSc.IntType)
+            down = self.down_neighbour[1]
+            matrix = self._adjacency_matrix_template()
+            matrix.setValuesLocalCSR(np.arange(self.npoints + 1, dtype=PETSc.IntType), down,
+                                     np.where(down != nodes, 1.0, 0.0))
+            matrix.assemble()
+            self._uphill1, self._uphill1_version = matrix, self._network_version
+        return self._uphill1
+
+    def _flow_levels(self):
+        """This rank's block of the flow graph in topological order, and its edge weights."""
+        if self._levels_version != self._network_version:
+            receivers = [self.down_neighbour[k + 1] for k in range(self._downhill_neighbours)]
+            if self._levels is None or not getattr(self, "_levels_receivers_same", False):
+                self._levels = FlowLevels(receivers, self._owned_mask)
+            self._level_weights = self._levels.weights(self.down_weights)
+            self._levels_version = self._network_version
+        return self._levels, self._level_weights
+
+    @property
+    def low_points(self):
+        """Interior local minima (graph-local nodes owned by this rank) of the current network."""
+        if "low" not in self._cached_points:
+            self._cached_points["low"] = self._low_points()
+        return self._cached_points["low"]
+
+    @property
+    def outflow_points(self):
+        """Outflow nodes (graph-local, owned) of the current network."""
+        if "outflow" not in self._cached_points:
+            self._cached_points["outflow"] = self._outflow_points()
+        return self._cached_points["outflow"]
 
     # ------------------------------------------------------ upstream integrals
 
@@ -698,49 +958,31 @@ class Quagmire(SurfaceProcesses):
         return flow
 
     def _flow_operator(self, uphill):
-        """I - D (or I - D^T), rebuilt whenever ``downhillMat`` is a different matrix."""
-        if self._flow_source is not self.downhillMat:
-            for op in self._flow_ops.values():
-                op.destroy()
-            self._flow_ops = {}
-            self._flow_source = self.downhillMat
-            for ksp in self._flow_ksp.values():
-                ksp.reset()
-        if uphill not in self._flow_ops:
-            D = self.downhillMat
-            if uphill:
-                D = D.copy().transpose()       # in place on the copy
-            # I - D. D has no stored diagonal, and inserting one into it (MatShift) mallocs for
-            # every row, which is very slow in parallel; MatAXPY with a different pattern
-            # preallocates the merged pattern instead.
-            op = self._flow_identity().copy()
-            op.axpy(-1.0, D, structure=PETSc.Mat.Structure.DIFFERENT_NONZERO_PATTERN)
-            if uphill:
-                D.destroy()
-            self._flow_ops[uphill] = op
-        return self._flow_ops[uphill]
-
-    def _flow_identity(self):
-        """The identity with the row/column layout of ``downhillMat`` (built once)."""
-        sizes = self.downhillMat.getSizes()
-        identity = getattr(self, "_flow_eye", None)
-        if identity is None or identity.getSizes() != sizes:
-            identity = PETSc.Mat().createAIJ(sizes, nnz=(1, 0), comm=self.dm.getComm())
-            identity.setUp()
-            ones = identity.createVecLeft()
-            ones.set(1.0)
-            identity.setDiagonal(ones)
-            identity.assemble()
-            ones.destroy()
-            self._flow_eye = identity
-        return identity
+        """I - D^T is assembled with the network; I - D is its transpose, made on first use."""
+        if uphill:
+            return self._IU
+        op = self._flow_ops.get(False)
+        if op is None:
+            op = self._IU.transpose(PETSc.Mat())
+            self._flow_ops[False] = op
+            self._ops_version = self._network_version
+        elif self._ops_version != self._network_version:
+            self._IU.transpose(out=op)          # same pattern: values only
+            self._ops_version = self._network_version
+        return op
 
     def _flow_solver(self, uphill):
         if uphill not in self._flow_ksp:
             ksp = PETSc.KSP().create(comm=self.dm.getComm())
             ksp.setOptionsPrefix("uwsp_flow_" if not uphill else "uwsp_flow_up_")
             ksp.setType(PETSc.KSP.Type.RICHARDSON)
-            ksp.getPC().setType(PETSc.PC.Type.BJACOBI)     # sub-blocks: ILU(0), the PETSc default
+            pc = ksp.getPC()
+            if self.flow_pc_in_use == "topological":
+                # block Jacobi with exact block solves in flow order (hybrid IDA, uwsp._flowpc)
+                pc.setType(PETSc.PC.Type.PYTHON)
+                pc.setPythonContext(TopologicalBlockPC(self, uphill=uphill))
+            else:
+                pc.setType(PETSc.PC.Type.BJACOBI)     # sub-blocks: ILU(0), the PETSc default
             ksp.setNormType(PETSc.KSP.NormType.UNPRECONDITIONED)
             ksp.setTolerances(rtol=1.0e-12, atol=0.0, max_it=10000)
             ksp.setFromOptions()
@@ -794,7 +1036,7 @@ class Quagmire(SurfaceProcesses):
             raise RuntimeError("Set the topography (set_topography / deform_topography) first")
         maximum_its = maximum_its or np.iinfo(np.int64).max
 
-        matrix = self.downhillMat.copy().transpose() if uphill else self.downhillMat
+        matrix = self._U if uphill else self.downhillMat           # D^T is kept with D
         DX0, DX1, dDX = self._DX0, self._DX1, self._dDX
 
         self.lvec.setArray(vector)
@@ -821,8 +1063,6 @@ class Quagmire(SurfaceProcesses):
                 uw.pprint(f"{niter}: max delta - {max_dDX}")
             niter += 1
 
-        if uphill:
-            matrix.destroy()
         self.dm.globalToLocal(DX0, self.lvec)
         return niter, self.lvec.array.copy()
 
@@ -1107,7 +1347,7 @@ class Quagmire(SurfaceProcesses):
         result = np.zeros(self.npoints)
         for k in range(self._downhill_neighbours):
             down = self.down_neighbour[k + 1]
-            distance = np.linalg.norm(self.coords - self.coords[down], axis=1)
+            distance = self._down_distance(k)
             drop = np.maximum(self._height - self._height[down], 0.0)
             gradient = np.where(down != nodes, drop / np.where(distance > 0.0, distance, 1.0), 0.0)
             if kind == "steepest":
@@ -1118,8 +1358,9 @@ class Quagmire(SurfaceProcesses):
 
     def _set_height(self, height):
         """Write graph-local heights into ``topography`` and rebuild the flow network."""
-        with self.deform_topography():
-            self._write_variable(self.topography, self._sync(height))
+        height = self._sync(height)
+        self._write_variable(self.topography, height)
+        self._rebuild_flow_routing(height=height)
 
     def _neighbour_height_extremes(self, nodes):
         """Lowest and highest edge-neighbour height of each of ``nodes``."""
@@ -1150,7 +1391,7 @@ class Quagmire(SurfaceProcesses):
         rtolerance = delta.max()[1] * 1.0e-10
 
         for _ in range(its):
-            self.uphill[1].mult(global_id, self.gvec)
+            self._uphill_matrix().mult(global_id, self.gvec)
             delta.setArray(self.gvec)
             delta.axpy(-1.0, global_id)
             delta.abs()

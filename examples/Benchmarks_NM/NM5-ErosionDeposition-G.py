@@ -140,8 +140,8 @@ print_table(("code", "G (v_s)", "steps", "t to steady (Myr)", "wall (s)", "theta
 # Landlab). The steady erosion rate is $(1 + G)$ times the uplift, but the landscape
 # has to build $1 + G$ times more relief first.
 #
-# **Cost.** Landlab takes about 21 s per run with 5 kyr steps on 2.6k nodes; uwsp
-# takes 180–470 s.
+# **Cost.** Landlab takes 13–15 s per run with 5 kyr steps on 2.6k nodes; uwsp
+# takes 22–86 s (180–470 s before the faster rebuild of 2026-11-29).
 
 # %% [markdown]
 # ## Figure

@@ -170,7 +170,7 @@ print(f"analytic: k_s = {ks_exact:.1f}, theta = {theta_exact:.3f}")
 # | | steps | wall time |
 # |---|---|---|
 # | fastscapelib, implicit 20 kyr steps | 1000 | 1.5–1.8 s |
-# | uwsp, explicit steps (about 5 kyr each) | 3902 | 1300 s |
+# | uwsp, explicit steps (about 5 kyr each) | 3902 | 158 s (1300 s before the faster rebuild of 2026-11-29) |
 #
 # Each uwsp step rebuilds the network twice (mid-point scheme), plus a pit check.
 # An implicit stack solve would make uwsp's step size free as well. That is the

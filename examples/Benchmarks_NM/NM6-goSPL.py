@@ -194,7 +194,7 @@ print_table(("run", "steps", "wall (s)", "median K A^m S/U (exact 1)", "10–90 
 # |---|---|---|---|---|---|---|
 # | goSPL, 1 receiver | 1.003 | 0.993–1.055 | 1839 m | 731 m | 1000 | 7.1 s |
 # | goSPL, 6 receivers | 1.001 | 0.964–1.155 | 1792 m | 722 m | 1000 | 13.8 s |
-# | uwsp | 1.000 | 1.000–1.000 | 1668 m | 684 m | 1676 | 66 s |
+# | uwsp | 1.000 | 1.000–1.000 | 1668 m | 684 m | 1676 | 15 s (66 s before the faster rebuild) |
 #
 # - **The law.** The channels of both codes follow $S = (U/K)A^{-m}$. In this
 #   check the slope is measured to the steepest receiver and $A$ is the
@@ -277,7 +277,7 @@ with timer_fs:
             t += 2.0e4
         fs_pos[T], fs_vol[T], fs_snap[T] = escarpment_position(h), float(np.sum((h0b - h) * area_b)), h.copy()
 uwsp_nm4 = {"pos": {2e6: 8.8e3, 5e6: 46.3e3, 10e6: 99.1e3}, "vol": {2e6: 0.660e12, 5e6: 2.564e12, 10e6: 4.815e12},
-            "wall": 311.0}
+            "wall": 35.2}            # NM4 on 2026-11-29 (311 s before the faster rebuild)
 rows = [("goSPL (implicit, 20 kyr)", f"{rb['run']:.1f}", *(f"{gospl_pos[T] / 1e3:.1f}" for T in SNAPS),
          *(f"{gospl_vol[T] / 1e12:.3f}" for T in SNAPS)),
         ("fastscapelib (implicit, 20 kyr)", f"{timer_fs.total:.1f}", *(f"{fs_pos[T] / 1e3:.1f}" for T in SNAPS),
@@ -294,7 +294,7 @@ print_table(("run", "wall (s)", *(f"escarpment at {T / 1e6:.0f} Myr (km)" for T 
 # |---|---|---|---|---|
 # | goSPL | 8.1 km | 44.7 km | 97.2 km | 7.8 s |
 # | fastscapelib | 8.6 km | 44.9 km | 98.7 km | 0.3 s |
-# | uwsp | 8.8 km | 46.3 km | 99.1 km | 311 s |
+# | uwsp | 8.8 km | 46.3 km | 99.1 km | 35 s (311 s before the faster rebuild) |
 #
 # goSPL and fastscapelib route across depressions inside each step; uwsp fills
 # them after each step.

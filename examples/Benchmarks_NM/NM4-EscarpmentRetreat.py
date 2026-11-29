@@ -166,7 +166,7 @@ print("RMS |h_uwsp - h_fastscapelib(2 kyr)| (m):", {f"{T / 1e6:.0f} Myr": f"{v:.
 # | | steps | wall time |
 # |---|---|---|
 # | fastscapelib, implicit 20 kyr steps | 500 | 0.5 s |
-# | uwsp, explicit steps | 394 | 311 s |
+# | uwsp, explicit steps | 394 | 35 s (311 s before the faster rebuild of 2026-11-29) |
 #
 # uwsp's time goes on network rebuilds and on the pit-filling passes. A sink
 # resolver inside the routing, and an implicit incision step, are the two features

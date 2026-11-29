@@ -51,14 +51,16 @@ CouplingQuagmire/
 │   ├── WorkedExamples/        # UW3 versions of Quagmire's WorkedExamples WEx1-WEx7 (see below)
 │   ├── Update/                # precipitation-driven erosion; the Australian monsoon
 │   ├── Coupling/              # uw3 Stokes coupled with uwsp: box and sphere (see below)
-│   ├── Benchmarks/            # B1-B6: routing, pit filling, catchments, surface processes, slope rules, flow solver
+│   ├── Benchmarks/            # B1-B7: routing, pit filling, catchments, surface processes, slope rules, flow solver, rebuild cost
+│   ├── Benchmarks_NM/         # NM1-NM7: uwsp vs fastscapelib / Landlab / goSPL / analytic; LEM_comparison.md
 │   ├── Ex2_uw3_TopoMesh.ipynb
 │   └── Ex3_uw3_SurfaceProcesses.ipynb
 └── tests/
     ├── test_uwsp_flow_routing.py
     ├── test_uwsp_precipitation.py
     ├── test_coupling.py       # coupling tests A-H (+ coupling_cases.py, coupling_parallel_case.py)
-    └── test_benchmarks.py     # fast versions of examples/Benchmarks (B1-B6)
+    ├── test_benchmarks.py     # fast versions of examples/Benchmarks (B1-B6)
+    └── test_uwsp_rebuild.py   # the faster network rebuild: same receivers and matrices, exact block solve, fields filled on access
 ```
 
 ## Tutorial (UW3 versions of Quagmire's Ex2–Ex9)
@@ -184,7 +186,7 @@ erosion = ErosionDepositionPrecipitation(sp, ..., slope="nodal")
 | `create_DMPlex_from_points(x, y, bmask)` | `uwsp.mesh_from_points(x, y, bmask)` (scipy Delaunay) |
 | `create_DMPlex_from_spherical_points(lon, lat, bmask)` | `uwsp.mesh_from_spherical_points(lon, lat, bmask)` |
 | `create_DMDA(...)` | `uw.meshing.StructuredQuadBox(...)` |
-| `QuagMesh(DM, downhill_neighbours=N)` | `Quagmire(mesh, downhill_neighbours=N, outflow_boundaries=None, base_level=None, neighbour_rule="slope", flow_solver="ksp")` |
+| `QuagMesh(DM, downhill_neighbours=N)` | `Quagmire(mesh, downhill_neighbours=N, outflow_boundaries=None, base_level=None, neighbour_rule="slope", flow_solver="ksp", flow_pc="auto")` |
 | receivers: the N lowest neighbours | `neighbour_rule="slope"` (default): the N steepest; `"height"`: Quagmire's lowest |
 | `sTriMesh` (spherical, stripy) | `Quagmire` on a 2-manifold mesh: `SphericalManifold` or `shell.extract_surface("Upper")` |
 | `mesh.tri.simplices`, `mesh.coords` | `sp.simplices`, `sp.topography.coords` |
@@ -229,9 +231,11 @@ current PETSc no longer marks ghosts with negative indices.
 
 **Upstream integrals.** They solve $(\mathbf I - \mathbf D)\mathbf a = \mathbf v$ with a PETSc KSP:
 
-- Richardson with block-Jacobi ILU(0); options prefix `uwsp_flow_`.
-- The operator $\mathbf I - \mathbf D$ is rebuilt whenever the network changes, by MatAXPY onto a preallocated
-  identity.
+- Richardson with block Jacobi; options prefix `uwsp_flow_`. `flow_pc="auto"` (default): on one rank each block
+  is solved exactly by a sweep in flow order (hybrid IDA, `uwsp/_flowpc.py`), so the KSP takes one iteration; on
+  several ranks ILU(0), whose compiled iterations are cheaper when partition crossings set the count.
+- $\mathbf D^T$ and $\mathbf I - \mathbf D^T$ are assembled from CSR with the network; $\mathbf D$ and
+  $\mathbf I - \mathbf D$ are their transposes. When the receivers have not changed, the values are updated in place.
 - Each quantity is warm-started from its previous solution. Warm-start keys are the same on every rank.
 - The solve falls back to Quagmire's cascade if it does not converge.
 - `sp.flow_stats` counts solves, iterations and fallbacks.
@@ -248,7 +252,15 @@ The method is IDA (Richardson et al. 2014); see `docs/IDA_vs_Quagmire.md`.
 - **B3, catchments:** straight ridges and Voronoi divides.
 - **B4, surface processes:** slope, diffusion, kinematic wave, the steady-state slope–area law, and Yuan deposition.
 - **B5, slope choices:** nodal against downstream slope, and lowest against steepest receivers: accuracy, stability and the steady state.
-- **B6, flow solver:** the IDA-style KSP solve against Quagmire's cascade for upstream integrals: agreement, cost against mesh size, and a landscape-evolution run on 1 and 2 ranks.
+- **B6, flow solver:** the IDA-style KSP solve against Quagmire's cascade for upstream integrals: agreement, cost against mesh size (ILU(0) and the exact flow-order block solve), and a landscape-evolution run on 1 and 2 ranks.
+- **B7, rebuild cost:** the network after each height change, stage by stage, before and after the changes of `docs/Flow_solver_KSP_vs_cascade.md` §3.4; the receivers and the downhill matrix are checked against the former implementation.
+
+`examples/Benchmarks_NM/` compares uwsp with other landscape evolution models:
+
+- runs fastscapelib (FastScape) and Landlab side by side (NM1–NM5): routing on identical triangles, the uplift–erosion steady state, diffusion with uplift, escarpment retreat, and erosion–deposition with $G$;
+- runs goSPL on the same triangles (NM6): steady state, escarpment retreat and deposition with $G$, plus goSPL's per-phase cost profile;
+- runs goSPL and uwsp on the same spherical mesh (NM7): global routing and the steady state of two uplifted continents;
+- `LEM_comparison.md` compares uwsp, Quagmire, Badlands, goSPL, FastScape and Landlab by function and method.
 
 ### Defaults changed by the benchmarks
 
@@ -258,6 +270,7 @@ The benchmarks led to these changes in uwsp:
 - **Upwind slope.** `ErosionDeposition` and `ErosionDepositionPrecipitation(..., slope="downstream")` are now the **default**. The bed slope to the steepest receiver comes from `sp.downstream_slope()`. Use `slope="nodal"` for Quagmire's `sp.slope`, which makes explicit stream power unstable (B4, B5).
 - **Flow solver** (2026-11-18). `Quagmire(..., flow_solver="ksp")` is now the **default**. `cumulative_flow` solves $(\mathbf I - \mathbf D)\mathbf a = \mathbf v$ with PETSc (Richardson + block-Jacobi ILU(0), warm-started) instead of Quagmire's cascade, which stays available as `"cascade"`. Same results, 4–9× faster per solve (B6).
 - **Diffusion history.** `sp.diffuse` no longer resets the solver history, so `Diffusion(order=2)` stays second order in time.
+- **Faster network rebuild** (2026-11-29; `docs/Flow_solver_KSP_vs_cascade.md` §3.4–3.5, B7). After each height change: direct writes into the MeshVariables' PETSc vectors; cached neighbour distances and `argmax` receivers; one CSR assembly of the downhill matrix, updated in place when the receivers are unchanged; an exact flow-order block solve on one rank (`flow_pc`). The networks are identical to before. A rebuild is 3.5–5× cheaper in serial (330 → 65–83 ms at 126k nodes, one receiver; 458 → 116–128 ms with three) and 2–2.5× on 2 ranks; the 100 kyr B6 run takes 3.1 s instead of 22.8 s. **Changed behaviour:** `sp.upstream_area` and `sp.slope` are filled when read (properties); call `sp.refresh_fields()` before code that reads them through `mesh.vars`.
 
 Notebooks run before 2026-11-16 used Quagmire's rules, so their saved outputs will differ. Calibrated
 erodibilities (e.g. Husson et al. 2022) should be re-checked: the nodal slope of an incised channel is about twice
@@ -397,7 +410,7 @@ differs by about 5e-6, because the 25-point cloud is cut at partition seams. Qua
 
   The same tests pass on 2 ranks.
 - **Open items.**
-  - Hybrid IDA: a flow-ordered local solve, so the KSP needs no iterations inside a rank.
+  - Hybrid IDA's reduced boundary system: the flow-ordered local solve is in (one KSP iteration on one rank), but in parallel the iterations are still set by how often rivers cross partition cuts.
   - The KSP for the Yuan sediment-flux sweep.
   - Building very large point-cloud surfaces in parallel is slow: 258k nodes take more than 5 min on 2 ranks (B6).
 - **Not done.** Ocean physics, and deposition in the sea: water and sediment simply stop at the coast.

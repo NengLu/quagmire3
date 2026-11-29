@@ -177,9 +177,12 @@ print_table(("nodes", "uwsp rebuild (ms)", "uwsp accumulate, KSP (ms)", "fastsca
 # (B6) takes about as long as fastscapelib's routing plus its single O(n)
 # traversal in compiled code, and less on large meshes.
 #
-# **Rebuild.** The real cost in uwsp is rebuilding the network after a height
-# change: 30× the accumulation. That covers sorting neighbours in Python/NumPy,
-# assembling the PETSc matrices and recomputing the slope.
+# **Rebuild.** Rebuilding the network after a height change (receivers, matrices,
+# drainage area) costs 2–3× the accumulation: 42 ms at 126k nodes, against
+# fastscapelib's 23 ms for route + accumulate. Until 2026-11-29 it was 426 ms,
+# 30× the accumulation (neighbour sorting by lexsort, per-receiver matrix
+# assembly, writes into underworld3 variables, the slope); see
+# docs/Flow_solver_KSP_vs_cascade.md §3 and examples/Benchmarks/B7.
 #
 # **What uwsp buys with that cost.**
 #
@@ -187,7 +190,7 @@ print_table(("nodes", "uwsp rebuild (ms)", "uwsp accumulate, KSP (ms)", "fastsca
 # - underworld3 fields and solvers;
 # - coupling to uw3 tectonics.
 #
-# fastscapelib runs on one process. Faster rebuilds are an obvious target for uwsp.
+# fastscapelib runs on one process.
 
 # %% [markdown]
 # ## Figure

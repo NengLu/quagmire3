@@ -1,11 +1,12 @@
-# Flow accumulation in uwsp: the KSP solver against Quagmire's cascade, and why the network rebuild is slow
+# Flow accumulation in uwsp: the KSP solver against Quagmire's cascade, and why the network rebuild was slow
 
-*CouplingQuagmire / uwsp, 2026-11-24; calculation sections expanded 2026-11-25.*
+*CouplingQuagmire / uwsp, 2026-11-24; calculation sections expanded 2026-11-25; rebuild changes of §3.4 implemented and measured 2026-11-29 (§3.5).*
 
 **Sources.**
 
 - `uwsp/surfaceprocessing.py` (`cumulative_flow`, `_cumulative_flow_ksp`, `_cumulative_flow_verbose`, `_rebuild_flow_routing`).
-- Benchmark B6 (`examples/Benchmarks/B6-FlowSolver.py`) and NM1 (`examples/Benchmarks_NM/`).
+- Benchmarks B6 (`examples/Benchmarks/B6-FlowSolver.py`), B7 (`B7-RebuildCost.py`) and NM1 (`examples/Benchmarks_NM/`).
+- `uwsp/_flowpc.py`: the exact block solve in flow order (hybrid IDA, §2.2).
 - `docs/figures/make_flow_solver_figures.py`, which makes every figure and timing in this note (serial, 2-core machine).
 - Background: `docs/IDA_vs_Quagmire.md`.
 
@@ -199,6 +200,7 @@ $$
 - **Block-Jacobi** (`PCBJACOBI`): $\mathbf M$ keeps only the couplings *inside* each MPI rank $p$, the diagonal block $(\mathbf I - \mathbf D)_{pp}$, and drops the edges that cross from one rank to another. Each rank can then apply $\mathbf M^{-1}$ alone, with no communication.
 - **ILU(0)** (PETSc's default sub-preconditioner): each block is solved with an incomplete LU factorisation, $\mathbf L\mathbf U \approx (\mathbf I - \mathbf D)_{pp}$, that keeps the sparsity pattern of the matrix. Applying it is one forward and one backward substitution over the rank's nodes.
 - The outer loop is PETSc `KSPRICHARDSON`; GMRES works as well (§2.4) but needs more memory and inner products.
+- **Exact block solve** (`flow_pc="topological"`, since 2026-11-29 the default on one rank). Instead of ILU(0), each rank solves its block *exactly* by sweeping its nodes in flow order: the "stack" of §1.5, built per rank by Kahn's algorithm in *levels* (level 0: nodes with no donors on the rank; level $\ell$: nodes whose donors are all in earlier levels). One `numpy.add.at` per level adds each level's flux to its receivers. This is the local half of hybrid IDA (§2.7), in `uwsp/_flowpc.py`, plugged into PETSc as a Python preconditioner. In serial the KSP then converges in **one iteration** for any number of receivers.
 
 #### Worked example: two ranks
 
@@ -267,8 +269,8 @@ $$
 
 | Step | What uwsp does | Where |
 |---|---|---|
-| Build $\mathbf A = \mathbf I - \mathbf D$ | `I.copy(); I.axpy(-1, D, DIFFERENT_NONZERO_PATTERN)` on a cached, preallocated identity. Rebuilt only when `downhillMat` is a new matrix. | `_flow_operator`, `_flow_identity` |
-| PC setup | block-Jacobi; ILU(0) of each local block (redone whenever $\mathbf A$ changes) | `_flow_solver` (prefix `uwsp_flow_`) |
+| Build $\mathbf A = \mathbf I - \mathbf D$ | $\mathbf I - \mathbf D^T$ is assembled from CSR with the network (row $i$: 1 and $-w_{ik}$ at node $i$'s receivers); $\mathbf A$ is its transpose, made on first use. When the receivers have not changed, both are updated in place. | `_assemble_network`, `_flow_operator` |
+| PC setup | block Jacobi. `flow_pc="auto"` (default): the exact block solve in flow order on one rank (its levels are rebuilt only when the receivers change); ILU(0) of each local block on several ranks (§2.5). `"topological"` / `"ilu"` force one. | `_flow_solver` (prefix `uwsp_flow_`), `_flow_levels`, `uwsp/_flowpc.py` |
 | Initial guess | **warm start**: the previous solution of the same quantity (`warm_start` key). After a small height change most receivers are unchanged, so the old answer is already nearly right and the first residual is small. All ranks must agree to use it, so the decision is allreduced. | `_cumulative_flow_ksp` |
 | Stop | $\lVert\mathbf v - \mathbf A\mathbf a\rVert_2 \le 10^{-12}\lVert\mathbf v\rVert_2$ (unpreconditioned norm, so the test measures the real mass-balance error) | `setTolerances(rtol=1e-12)` |
 | Safety | zero right-hand side → return 0; no convergence → fall back to the cascade (`flow_stats["fallbacks"]`) | `cumulative_flow` |
@@ -289,23 +291,26 @@ GMRES (and every Krylov method) builds its answer from $\mathbf v, \mathbf A\mat
 
 | Receivers | Solver | Iterations | Wall time |
 |---|---|---|---|
-| 1 | Richardson, no PC (= the cascade) | 267 | 172 ms |
-| 1 | Richardson, Jacobi | 267 | 184 ms |
-| 1 | **Richardson, block-Jacobi ILU(0)** (uwsp) | **1** | **5 ms** |
-| 1 | GMRES, block-Jacobi ILU(0) | 1 | 5.5 ms |
-| 1 | GMRES(30), no PC | did not converge (600) | 1443 ms |
-| 1 | preonly, LU | 1 | 43 ms (factorisation) |
-| 3 | Richardson, no PC (= the cascade) | 360 | 386 ms |
-| 3 | **Richardson, block-Jacobi ILU(0)** (uwsp) | **40** | **98 ms** |
-| 3 | GMRES, block-Jacobi ILU(0) | 30 | 129 ms |
-| 3 | GMRES(30), no PC | did not converge | 1651 ms |
-| 3 | preonly, LU | 1 | 342 ms |
+| 1 | Richardson, no PC (= the cascade) | 267 | 174 ms |
+| 1 | Richardson, Jacobi | 267 | 190 ms |
+| 1 | Richardson, block-Jacobi ILU(0) (the former default) | 1 | 5.0 ms |
+| 1 | **Richardson, topological block solve** (default on 1 rank) | **1** | **13 ms** |
+| 1 | GMRES, block-Jacobi ILU(0) | 1 | 5.2 ms |
+| 1 | GMRES(30), no PC | did not converge (600) | 1594 ms |
+| 1 | preonly, LU | 1 | 32 ms (factorisation) |
+| 3 | Richardson, no PC (= the cascade) | 360 | 323 ms |
+| 3 | Richardson, block-Jacobi ILU(0) (the former default) | 40 | 87 ms |
+| 3 | **Richardson, topological block solve** (default on 1 rank) | **1** | **12.5 ms** |
+| 3 | GMRES, block-Jacobi ILU(0) | 30 | 128 ms |
+| 3 | GMRES(30), no PC | did not converge | 1722 ms |
+| 3 | preonly, LU | 1 | 336 ms |
 
 How to read it:
 
 - **Jacobi = no PC**, as predicted: the diagonal is all ones.
-- **ILU(0) wins over exact LU.** LU is exact (1 iteration) but its factorisation creates all the fill-in, and costs 3–9× more than a few cheap ILU(0) iterations (43 vs 5 ms, 342 vs 98 ms).
-- **Three receivers** need more iterations for every method: the paths are longer in hops (360 vs 267) and ILU(0) drops more fill (40 vs 1).
+- **ILU(0) wins over exact LU.** LU is exact (1 iteration) but its factorisation creates all the fill-in, and costs 3–6× more than a few cheap ILU(0) iterations (32 vs 5 ms, 336 vs 87 ms).
+- **The topological block solve is exact without fill-in**: one iteration, for any number of receivers. With one receiver on this ring-numbered cone ILU(0) is also exact in practice and its compiled solve is cheaper (5 vs 13 ms); with three receivers the topological solve is 7× faster (12.5 vs 87 ms), and on the B6 dome it wins with one receiver too (§2.5).
+- **Three receivers** need more iterations for every other method: the paths are longer in hops (360 vs 267) and ILU(0) drops more fill (40 vs 1).
 
 ![Fig. 3](figures/flow_convergence.png)
 
@@ -317,49 +322,54 @@ How to read it:
 
 ### 2.5 Benchmark B6: cascade vs KSP in uwsp
 
-**Drainage area, cold start** (B1.2 dome).
+**Drainage area, cold start** (B1.2 dome; rerun 2026-11-29 with both block solves, 1 rank).
 
-| Receivers | Nodes | Cascade mat-vecs | KSP iterations | Cascade | KSP | Speed-up |
-|---|---|---|---|---|---|---|
-| 1 | 8,012 | 72 | 5 | 3.5 ms | 1.1 ms | 3.3 |
-| 1 | 31,731 | 124 | 8 | 28 ms | 4.6 ms | 6.1 |
-| 1 | 126,294 | 218 | 15 | 258 ms | 35 ms | 7.5 |
-| 1 | 257,612 | 319 | 22 | 848 ms | 99 ms | 8.6 |
-| 3 | 8,012 | 99 | 17 | 7.0 ms | 2.6 ms | 2.7 |
-| 3 | 257,612 | 410 | 51 | 1284 ms | 268 ms | 4.8 |
+| Receivers | Nodes | Cascade mat-vecs | KSP its, ILU(0) | KSP its, topological | Cascade | KSP ILU(0) | KSP topological | Speed-up vs cascade |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 8,012 | 72 | 5 | 1 | 3.0 ms | 0.7 ms | 1.0 ms | 3.1 |
+| 1 | 31,731 | 124 | 8 | 1 | 23 ms | 3.6 ms | 3.7 ms | 6.4 |
+| 1 | 126,294 | 218 | 15 | 1 | 229 ms | 26 ms | 15 ms | 16 |
+| 1 | 257,612 | 319 | 22 | 1 | 740 ms | 76 ms | 32 ms | 23 |
+| 3 | 8,012 | 99 | 17 | 1 | 5.9 ms | 1.9 ms | 1.2 ms | 4.7 |
+| 3 | 31,731 | 164 | 25 | 1 | 43 ms | 12 ms | 4.2 ms | 10 |
+| 3 | 126,294 | 293 | 39 | 1 | 328 ms | 74 ms | 17 ms | 20 |
+| 3 | 257,612 | 410 | 51 | 1 | 1055 ms | 200 ms | 35 ms | 30 |
 
 - **Cascade iterations grow like $\sqrt{\text{nodes}}$.** On a 2-D mesh, 4× the nodes halves $\Delta x$ and doubles the number of hops along a river: 8k → 32k → 126k nodes gives 72 → 124 → 218.
-- **KSP iterations grow slowly** (5 → 22). They come from ILU(0)'s dropped fill, not from the length of the rivers.
-- **The speed-up therefore grows with resolution**: 3× at 8k nodes, 9× at 258k.
-- On 2 ranks: 5–6× faster with one receiver, 2–3× with three.
+- **ILU(0) iterations grow slowly** (5 → 22). They come from its dropped fill, not from the length of the rivers.
+- **The exact block solve takes one iteration** at every size and for any number of receivers; above ~30k nodes it is 2–6× faster than ILU(0).
+- **On 2 ranks** (126k nodes) both need the same iterations, set by the partition crossings: 20 (ILU) and 18 (topological) with one receiver, 74 and 62 with three. ILU(0)'s compiled iterations are cheaper (26 vs 93 ms; 107 vs 509 ms), so `flow_pc="auto"` uses ILU(0) on several ranks.
 
-**100 kyr landscape run** (31,731 nodes, 55 steps, 440 calls).
+**100 kyr landscape run** (31,731 nodes, 55 steps, 440 calls; 1 rank).
 
 | Solver | Mean iterations / call | Time in `cumulative_flow` | Whole run | Max $\lvert h - h_\text{cascade}\rvert$ |
 |---|---|---|---|---|
-| cascade | 124.2 | 18.25 s (41 %) | 44.8 s | — |
-| KSP, cold | 7.9 | 3.30 s (11 %) | 29.8 s | 2e-13 m |
-| KSP, warm (default) | 5.0 | 2.76 s (10 %) | 29.0 s | 5e-13 m |
+| cascade | 124.2 | 14.9 s (90 %) | 16.5 s | — |
+| KSP ILU(0), warm (the former default) | 5.0 | 1.9 s (57 %) | 3.3 s | 4.5e-13 m |
+| KSP topological, cold | 1.0 | 1.9 s (56 %) | 3.4 s | 4.5e-13 m |
+| KSP topological, warm (default on 1 rank) | 0.8 | 1.8 s (54 %) | 3.4 s | 3.4e-13 m |
 
-The warm start saves a further 3 iterations per call: between steps most receivers do not change, so the previous answer is already close.
+On 2 ranks: cascade 10.5 s, ILU(0) warm 4.4 s (the default there), topological warm 5.6 s.
+
+The warm start saves iterations: between steps most receivers do not change, so the previous answer is often already converged.
 
 ![B6](../examples/Benchmarks/figures_benchmarks/B6_flow_solver_np1.png)
 
-**Where the time goes now.** Once the solver is fast, **90 % of the run is elsewhere**, mostly in rebuilding the flow network after each height change. That is the subject of section 3.
+**Where the time went.** With the former rebuild, the KSP run took 29 s on the machine of 2026-11-24 (22.8 s on this one) and **90 % of it was outside the solver**, mostly in rebuilding the flow network after each height change. That is the subject of section 3; after its changes the same run takes 3.1–3.4 s, and the flow solves are about half of it.
 
 ### 2.6 Side-by-side summary
 
 | | Cascade (Quagmire) | KSP (uwsp default) |
 |---|---|---|
 | Equation | $\sum_n\mathbf D^n\mathbf v$ | $(\mathbf I-\mathbf D)\mathbf a = \mathbf v$ |
-| Algorithm | repeated mat-vec (unpreconditioned Richardson) | Richardson + block-Jacobi ILU(0), warm start |
+| Algorithm | repeated mat-vec (unpreconditioned Richardson) | Richardson + block Jacobi (exact flow-order block solve on 1 rank, ILU(0) on several), warm start |
 | One iteration moves water | one hop | across a whole rank's part of the mesh |
-| Iterations | $L$ (longest path, grows as $1/\Delta x$) | cut crossings + ILU(0) defects (1–50) |
-| Setup per network | none | $\mathbf I-\mathbf D$ (MatAXPY) + ILU(0) factorisation |
+| Iterations | $L$ (longest path, grows as $1/\Delta x$) | 1 rank: 1; several ranks: cut crossings (+ ILU(0) defects) |
+| Setup per network | none | $\mathbf I-\mathbf D^T$ from CSR + one transpose; flow levels (1 rank) or ILU(0) factorisation |
 | Communication | halo exchange + global reduction every hop | per iteration, but far fewer iterations |
 | Memory | $\mathbf D$ + 3 vectors | $\mathbf D$, $\mathbf A$, ILU factor + Richardson vectors |
 | Robustness | always converges in $L$ steps | converges here; falls back to the cascade otherwise |
-| Uphill (`uphill=True`) | uses a transposed copy of $\mathbf D$ | $\mathbf I - \mathbf D^T$ (cached) |
+| Uphill (`uphill=True`) | uses $\mathbf D^T$ (kept with $\mathbf D$) | $\mathbf I - \mathbf D^T$ (assembled with the network) |
 | Same result | reference | to $10^{-11}$ or better |
 | Analogues | Quagmire | IDA (Richardson et al. 2014), goSPL (FGMRES + bjacobi, warm start) |
 
@@ -367,26 +377,26 @@ The warm start saves a further 3 iterations per call: between steps most receive
 
 ### 2.7 How the uwsp KSP solver differs from IDA
 
-**Same equation, same idea.** IDA (Richardson, Hill & Perron 2014) and uwsp both solve $(\mathbf I - \mathbf D)\,\mathbf a = \mathbf v$ (IDA writes $\mathbf W = \mathbf D^T$) with PETSc Krylov iterations, and both rely on a preconditioner to bring the iteration count down from $L$ to a handful. uwsp's solver is essentially **IDA's plain version with a cheaper preconditioner**. It does not yet have IDA's main speed-up, **hybrid IDA**.
+**Same equation, same idea.** IDA (Richardson, Hill & Perron 2014) and uwsp both solve $(\mathbf I - \mathbf D)\,\mathbf a = \mathbf v$ (IDA writes $\mathbf W = \mathbf D^T$) with PETSc Krylov iterations, and both rely on a preconditioner to bring the iteration count down from $L$ to a handful. Until 2026-11-29 uwsp's solver was **IDA's plain version with a cheaper preconditioner** (ILU(0) in mesh order). On one rank it now has the local half of **hybrid IDA**: an exact block solve in flow order (`flow_pc="topological"`, §2.2).
 
 | | IDA (Richardson, Hill & Perron 2014) | uwsp `flow_solver="ksp"` |
 |---|---|---|
-| **Local solve on each rank** | Hybrid IDA walks each partition's rivers in flow order (upstream first): the exact local answer in one O(n) pass | Block-Jacobi with ILU(0) on the nodes in **mesh order**: approximate, because ILU(0) drops the fill entries (§2.2) |
+| **Local solve on each rank** | Hybrid IDA walks each partition's rivers in flow order (upstream first): the exact local answer in one O(n) pass | 1 rank: the same exact sweep, vectorised by levels (`uwsp/_flowpc.py`). Several ranks: block Jacobi with ILU(0) in **mesh order** (approximate: it drops fill entries) |
 | **What is iterated** | Only a small reduced system for the nodes fed by water crossing partition boundaries, then one more local sweep | The full system for every node, by Richardson iteration |
-| **Iterations** | Set only by how many partition boundaries the rivers cross; 1 in serial | Boundary crossings + extra iterations from ILU(0)'s dropped entries: 1–15 with one receiver, 40–50 with three |
+| **Iterations** | Set only by how many partition boundaries the rivers cross; 1 in serial | 1 in serial; in parallel, boundary crossings (+ ILU(0)'s dropped entries): 7–20 with one receiver, 30–75 with three on 2 ranks |
 | **Flow routing** | Single-flow (D8) rasters in the paper | Unstructured triangle or sphere meshes, 1–N receivers with MFD weights |
 | **Use case** | Hydrology on a fixed DEM: a single solve per DEM; a warm start is suggested for landscape models | Landscape evolution coupled to underworld3: the network is rebuilt after every height change, and each quantity has its own warm start |
 | **Implementation** | Dedicated code with an explicit graph traversal | A standard PETSc KSP and preconditioner on uwsp's $\mathbf D$; changeable through `uwsp_flow_` options; falls back to the cascade if it fails |
 
-**What closing the gap would take.** Number each rank's nodes in flow order (a local topological sort) before factorising. $\mathbf I - \mathbf D$ is then triangular on each rank, so ILU(0) becomes exact: this is IDA's local sweep in matrix form, and iterations would only be needed where rivers cross ranks (§3.4, "hybrid IDA"). It would also make an implicit stream-power step possible.
+**What was done, and what is left.** Each rank's nodes are put in flow order (Kahn's algorithm by levels) and its block is solved by one sweep: IDA's local half (§3.4). In serial this takes the KSP to one iteration (B6: 15 → 1 with one receiver, 39 → 1 with three, at 126k nodes; 2–6× faster). In parallel it does not help: on 2 ranks rivers that run along a partition cut cross it again and again, so the exact block solve needs as many iterations as ILU(0) (B7: 8 and ~40), and each of its iterations is a numpy sweep, slower than PETSc's compiled ILU(0). `flow_pc="auto"` therefore uses it on one rank only. What IDA has beyond that is the *reduced system* over the boundary nodes, which avoids repeating full sweeps; it is not implemented. The flow order would also allow an implicit stream-power step (§3.4).
 
-**Does it matter now?** In serial with one receiver uwsp already converges in about 1 iteration, so the gain is mainly for multiple receivers and many ranks. Even then, the accumulation solve is only about 8 % of a network rebuild; the larger costs are writing results into the underworld3 mesh variables (about 45 %) and sorting the neighbours (about 20 %), §3.1.
+**Does it matter?** Less than the rebuild did. Before §3.4 the accumulation was about 8 % of a rebuild, against 45 % for writing the underworld3 mesh variables and 20 % for the receivers (§3.1). After it, the rebuild is 4–5× cheaper and the accumulation is about a third of what remains (§3.5).
 
 ---
 
-## 3. Why the network rebuild is slow in uwsp
+## 3. Why the network rebuild was slow in uwsp, and what changed
 
-Every change of the topography (`set_topography`, `deform_topography`, `_set_height`, each half of a mid-point erosion step, each diffusion step, each pit-filling pass) runs `_rebuild_flow_routing`:
+Every change of the topography (`set_topography`, `deform_topography`, `_set_height`, each half of a mid-point erosion step, each diffusion step, each pit-filling pass) runs `_rebuild_flow_routing`. Sections 3.1–3.3 describe the rebuild as it was until 2026-11-24; §3.4 lists the changes, now implemented, and §3.5 measures them. The former rebuild:
 
 ```
 h      ← topography (P1 MeshVariable → graph array, by coordinate permutation)
@@ -398,7 +408,7 @@ S      ← |∇h| at nodes                             (nodal_gradient, area-wei
 write upstream_area, slope (and topography, mask) back into uw3 MeshVariables
 ```
 
-### 3.1 Where the time goes (profiled; rough cone, serial)
+### 3.1 Where the time went (former code; profiled; rough cone, serial)
 
 | Stage | N = 1, 31.7k nodes | N = 1, 126k nodes | N = 3, 126k nodes |
 |---|---|---|---|
@@ -411,23 +421,25 @@ write upstream_area, slope (and topography, mask) back into uw3 MeshVariables
 | Other (halo syncs, graph values, low/outflow points) | 10 ms (8 %) | 30 ms (8 %) | 34 ms (7 %) |
 | **Total per height change** | **118 ms** | **387 ms** | **506 ms** |
 
-The same stages, compared with what fastscapelib and Landlab spend on routing + accumulation at the same size:
-
-![Fig. 4](figures/rebuild_breakdown.png)
-
-*Fig. 4. One network rebuild in uwsp, against route + accumulate in fastscapelib (on the uwsp triangles) and Landlab (355 × 355 raster), all at ~126k nodes, serial.*
+What fastscapelib and Landlab spend on routing + accumulation at the same size (remeasured 2026-11-29 on the machine of §3.5, next to uwsp before and after §3.4):
 
 | Code, ~126k nodes | Route + accumulate per height change |
 |---|---|
-| uwsp, N = 1 (full rebuild) | 390 ms |
-| uwsp, N = 3 (full rebuild) | 470–510 ms |
-| fastscapelib `TriMesh`, single flow | 28 ms |
-| fastscapelib `TriMesh`, single flow + MST sink resolver | 28–30 ms |
-| fastscapelib `TriMesh`, multiple flow ($S^1$) | 64–70 ms |
-| Landlab raster, D8 (`FlowAccumulator`) | 28–31 ms |
-| Landlab raster, MFD (`FlowAccumulator`) | 706–736 ms |
+| uwsp, N = 1, former rebuild | 330 ms (390 ms on the machine of 2026-11-24) |
+| uwsp, N = 3, former rebuild | 458 ms (470–510 ms) |
+| uwsp, N = 1, rebuild after §3.4 (+ reading `upstream_area`, `slope`) | 65–83 ms (90–109 ms) |
+| uwsp, N = 3, rebuild after §3.4 (+ reading `upstream_area`, `slope`) | 116–128 ms (111–152 ms) |
+| fastscapelib `TriMesh`, single flow | 17 ms |
+| fastscapelib `TriMesh`, single flow + MST sink resolver | 16 ms |
+| fastscapelib `TriMesh`, multiple flow ($S^1$) | 47 ms |
+| Landlab raster, D8 (`FlowAccumulator`) | 25 ms |
+| Landlab raster, MFD (`FlowAccumulator`) | 576 ms |
 
-### 3.2 The reasons, stage by stage
+![Fig. 4](figures/rebuild_breakdown.png)
+
+*Fig. 4. One network rebuild in uwsp after the changes of §3.4 (stages profiled, `upstream_area` and `slope` read after each change), against route + accumulate in fastscapelib (on the uwsp triangles) and Landlab (355 × 355 raster), all at ~126k nodes, serial. Regenerated 2026-11-29 by `docs/figures/make_flow_solver_figures.py`.*
+
+### 3.2 The reasons, stage by stage (former code)
 
 1. **Writing results into underworld3 MeshVariables (≈ 40–50 %).**
    - uwsp keeps its graph on a cloned PETSc DM with its own P1 section, and copies every result back into uw3 MeshVariables (`topography`, `upstream_area`, `slope`, and `mask` with a sea level) by a coordinate-matched permutation.
@@ -451,28 +463,65 @@ The same stages, compared with what fastscapelib and Landlab spend on routing + 
 
 | Step | uwsp | fastscapelib (FastScape) | Landlab |
 |---|---|---|---|
-| Neighbours, distances | from the DMPlex once; **distances recomputed every rebuild** | precomputed per grid (`neighbors_indices`, `neighbors_distances`) | grid links, precomputed lengths |
-| Receivers | NumPy `lexsort` over all neighbours, N steepest/lowest | C++ loop: steepest (single) or all downslope (multi, $S^p$) | Cython/NumPy over links: steepest (D8/D4), MFD over links |
-| Ordering | none (the matrix holds the graph) | **stack / topological order** (DFS from base levels) | stack via Cython `make_ordered_node_array` |
-| Accumulation | **solve** $(\mathbf I-\mathbf D)\mathbf a = \mathbf v$ (PETSc KSP, block-Jacobi ILU) | one reverse traversal of the stack, O(n) | one reverse traversal (Cython), O(n); slower MFD path |
+| Neighbours, distances | from the DMPlex once; distances recomputed every rebuild (now cached) | precomputed per grid (`neighbors_indices`, `neighbors_distances`) | grid links, precomputed lengths |
+| Receivers | NumPy `lexsort` over all neighbours, N steepest/lowest (now N `argmax` passes) | C++ loop: steepest (single) or all downslope (multi, $S^p$) | Cython/NumPy over links: steepest (D8/D4), MFD over links |
+| Ordering | none (the matrix holds the graph); now per-rank flow levels for the block solve | **stack / topological order** (DFS from base levels) | stack via Cython `make_ordered_node_array` |
+| Accumulation | **solve** $(\mathbf I-\mathbf D)\mathbf a = \mathbf v$ (PETSc KSP, block Jacobi: now an exact flow-order sweep on 1 rank) | one reverse traversal of the stack, O(n) | one reverse traversal (Cython), O(n); slower MFD path |
 | Depressions | separate swamp / patch fill calls (not in the step) | in the step: MST or priority-flood resolver | `DepressionFinderAndRouter` or `PriorityFloodFlowRouter` |
 | Storage | PETSc AIJ matrices + uw3 MeshVariables | integer receiver/donor arrays + weights | node fields (NumPy) |
 | Parallelism | **MPI, distributed** (graph on a 1-cell-overlap DM) | serial (shared memory) | serial |
-| Extra work per change | writes to uw3 fields, slope field, halo syncs | none | field updates (NumPy) |
+| Extra work per change | writes to uw3 fields, slope field, halo syncs (now: `topography` and a changed `mask` only; the rest on access) | none | field updates (NumPy) |
 
 **In short.** FastScape and Landlab solve the same equation by putting the nodes in flow order and sweeping once. That is exactly the triangular solve of Fig. 2 (right), with no matrix and no Python in the loop. uwsp keeps a distributed matrix formulation because the mesh is distributed over MPI and must couple with underworld3. Upstream sweeps do not parallelise well across ranks: Wallis et al.; IDA §2.4. The price is paid in matrix assembly, in Python-level sorting, and above all in the copies into uw3 fields.
 
-### 3.4 What would make the rebuild cheaper (not yet done)
+### 3.4 What makes the rebuild cheaper (implemented 2026-11-29)
 
-| Change | Expected effect (126k nodes, N = 1) |
-|---|---|
-| Write MeshVariables lazily, or straight into the PETSc local vector, bypassing the array callback; skip unchanged fields (`topography` is already known) | −150 to −190 ms (about half the rebuild) |
-| Cache neighbour distances; use `argmax` instead of `lexsort` for N = 1 (`argpartition` for N > 1) | −60 to −80 ms |
-| Keep the CSR pattern of $\mathbf D$ for N = 1 (one entry per column) and update the values in place; rebuild $\mathbf I-\mathbf D$ the same way | −10 to −20 ms (more for N = 3) |
-| Order each rank's nodes topologically (local stack) so ILU(0) is exact: "hybrid IDA" | KSP 1–2 iterations + cut crossings; also an implicit stream-power step |
-| Compute the nodal slope only when a model asks for it | −25 ms |
+| Change | Expected (126k nodes, N = 1) | Done in | Measured (126k nodes, serial) |
+|---|---|---|---|
+| Write MeshVariables straight into the PETSc local vector, bypassing the array callback; skip unchanged fields; `upstream_area` written on access | −150 to −190 ms | `_write_variable` (direct write, cached sub-DM), `upstream_area` / `slope` properties, `refresh_fields()`; `mask` written only when it changes; `_graph_values` of uwsp's own fields served from cached graph arrays | writes 150–160 ms → 2 ms |
+| Cache neighbour distances; `argmax` instead of `lexsort` | −60 to −80 ms | `_build_node_graph` (`_nb_distance`, `_nb_tie`), `_build_down_neighbour_arrays` (N vectorised passes; receivers identical, ties included) | receivers 69 → 22 ms (N = 1), 79 → 43 ms (N = 3) |
+| Keep the CSR pattern and update values in place; build $\mathbf I-\mathbf D$ the same way | −10 to −20 ms (more for N = 3) | `_assemble_network`: one CSR assembly of $\mathbf D^T$ and of $\mathbf I-\mathbf D^T$, one transpose; values in place when the receivers are unchanged | matrices 20 → 15 ms (N = 1), 79 → 30 ms (N = 3) |
+| Order each rank's nodes topologically so the block solve is exact: "hybrid IDA" | KSP 1–2 iterations + cut crossings | `uwsp/_flowpc.py`, `flow_pc="topological"` (default on 1 rank) | KSP 15–39 → 1 iteration on the B6 dome; drainage area 78 → 34 ms (N = 3) |
+| Compute the nodal slope only when a model asks for it | −25 ms | `slope` property; `ErosionDeposition(slope="downstream")`, the default, never asks | −20 ms per rebuild when unused |
 
-Together these could bring a rebuild from about 390 ms to about 100 ms: within 3–4× of fastscapelib's serial C++ traversal, while staying distributed.
+Every network is the same as before: the receivers equal a full sort and the downhill matrix equals the former per-receiver assembly, node by node and entry by entry, on 1–4 ranks (B7a, `tests/test_uwsp_rebuild.py`). Drainage areas agree to $10^{-13}$.
+
+**One thing changes for users.** `sp.upstream_area` and `sp.slope` are now properties that write the MeshVariable when they are read. Expressions built from them and uwsp's own models see the current values; code that reads the variables through `mesh.vars` (a checkpoint of every variable, say) should call `sp.refresh_fields()` first.
+
+### 3.5 Result
+
+![B7](../examples/Benchmarks/figures_benchmarks/B7_rebuild_cost_np1.png)
+
+*Fig. 5. One rebuild before and after the changes (B7; serial, rough cone; "read fields" is the cost of then reading `upstream_area` and `slope`).*
+
+**Per height change** (B7 and `tests`-style timing runs; same machine for both; times vary by ±15 % between runs):
+
+| | former rebuild | now | + reading `upstream_area` and `slope` |
+|---|---|---|---|
+| 1 rank, 32k nodes, N = 1 | 82 ms | 15–20 ms (4.0–5.3×) | 21–26 ms |
+| 1 rank, 32k nodes, N = 3 | 107 ms | 29–33 ms (3.3–3.7×) | 34–39 ms |
+| 1 rank, 126k nodes, N = 1 | 330 ms | 65–83 ms (4.0–5.1×) | 90–109 ms |
+| 1 rank, 126k nodes, N = 3 | 458 ms | 116–128 ms (3.6–3.9×) | 140–152 ms |
+| 2 ranks, 32k nodes, N = 1 | 43 ms | 10–17 ms (2.5–4.2×) | 15–25 ms |
+| 2 ranks, 32k nodes, N = 3 | 63 ms | 23–37 ms (1.7–2.7×) | 29–45 ms |
+
+**Stage by stage** (126k nodes, serial, profiled, fields read after each change):
+
+| Stage | former, N = 1 | now, N = 1 | former, N = 3 | now, N = 3 |
+|---|---|---|---|---|
+| write MeshVariables | 150 ms | 2 ms | 160 ms | 2 ms |
+| receivers | 69 ms | 22 ms | 79 ms | 43 ms |
+| matrices | 20 ms | 15 ms | 79 ms | 30 ms |
+| drainage area | 23 ms | 23 ms | 78 ms | 34 ms |
+| nodal slope | 20 ms | 21 ms (on access) | 23 ms | 20 ms (on access) |
+| other (syncs, graph values, low points) | 26 ms | 2 ms | 31 ms | 2 ms |
+| **total** | **307 ms** | **85 ms** | **449 ms** | **131 ms** |
+
+**In a run.** The 100 kyr dome erosion of B6c (31,731 nodes, 55 mid-point steps, 440 flow solves) took 22.8 s before and 3.1 s now on one rank (7×): besides the rebuild, every rate evaluation used to read `mask` and the drainage area back from the MeshVariables, and now takes them from cached graph arrays.
+
+**Against fastscapelib.** On this machine fastscapelib routes and accumulates the same 126k-node triangles in 17 ms (single flow) and 47 ms (multiple flow), §3.1. uwsp now takes 65–83 ms and 116–128 ms, 2.5–4× more, while staying distributed over MPI and writing underworld3 fields; before it was 10–20×.
+
+**What is left.** The receivers (vectorised argmax over a padded neighbour table) and the numpy level sweep are now the largest stages; both are per-node numpy work that a compiled kernel would cut further. In parallel the accumulation iterations are set by how often rivers cross partition cuts, which only IDA's reduced boundary system or a flow-aware partition would reduce.
 
 ---
 
