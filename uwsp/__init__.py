@@ -1,4 +1,4 @@
-"""uwsp: Quagmire surface processes rebuilt on underworld3.
+r"""uwsp: Quagmire surface processes rebuilt on underworld3.
 
 * :class:`Quagmire` — flow routing, upstream integrals, smoothing and pit
   filling on a 2D underworld3 mesh (no stripy).
@@ -10,10 +10,14 @@
   :func:`plot_global_fields` — cartopy maps of a spherical surface;
   :func:`plot_globe` / :func:`surface_to_pyvista` — 3-D views with pyvista.
 * :func:`sample_global_raster` — sample a global DEM (e.g. ETOPO1) at the nodes.
-* :func:`mesh_from_points` / :func:`mesh_from_spherical_points` — Delaunay meshes of
-  scattered points (Quagmire's ``create_DMPlex_from_points``), outflow nodes from ``bmask``.
-* :func:`extract_surface` — ``mesh.extract_surface`` without the seam hole on SphericalShell.
-* :func:`write_surface_timestep` / :func:`fix_manifold_xdmf` — ParaView-readable output for surface meshes.
+* :func:`interpolate_points` / :func:`lonlat_to_xyz` — data at scattered points onto mesh nodes.
+
+Meshes of scattered points (``underworld3.meshing.DelaunayMesh``,
+``SphericalDelaunayMesh``, ``icosahedral_points``), ``mesh.extract_surface`` and the
+output of surface meshes are underworld3's; ``mesh_from_points``,
+``mesh_from_spherical_points``, ``extract_surface``, ``write_surface_timestep``,
+``fix_manifold_xdmf``, ``load_surface_mesh``, ``read_surface_field`` and
+``icosahedral_points`` remain as deprecated aliases.
 
 Hillslope diffusion uses :class:`underworld3.systems.Diffusion` on
 ``Quagmire.topography`` directly; see the examples.

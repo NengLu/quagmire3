@@ -23,7 +23,7 @@ import sympy
 import underworld3 as uw
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from uwsp import Quagmire, ntriw, extract_surface  # noqa: E402
+from uwsp import Quagmire, ntriw  # noqa: E402
 
 pytestmark = pytest.mark.level_1
 
@@ -134,7 +134,7 @@ def test_swamp_fill_removes_pits_and_never_lowers(disc):
 
 
 # ---------------------------------------------------------------------------
-# Surfaces embedded in 3-D (SphericalManifold, extract_surface)
+# Surfaces embedded in 3-D (SphericalManifold, mesh.extract_surface)
 # ---------------------------------------------------------------------------
 @pytest.fixture(scope="module")
 def sphere():
@@ -195,7 +195,7 @@ def test_extracted_shell_surface_is_closed():
     outer = sum(1 for f in range(f_start, f_end)
                 if dm.getSupportSize(f) == 1 and np.linalg.norm(dm.computeCellGeometryFVM(f)[1]) > 0.8)
 
-    surface = extract_surface(shell, "Upper")
+    surface = shell.extract_surface("Upper")
     sdm = surface.dm
     counts = [np.diff(sdm.getDepthStratum(d))[0] for d in range(3)]
     if uw.mpi.size == 1:

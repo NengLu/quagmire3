@@ -22,7 +22,7 @@ import sympy
 import underworld3 as uw
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from uwsp import Quagmire, ErosionDepositionPrecipitation, mesh_from_points  # noqa: E402
+from uwsp import Quagmire, ErosionDepositionPrecipitation  # noqa: E402
 
 pytestmark = pytest.mark.level_1
 
@@ -63,7 +63,7 @@ def test_point_cloud_mesh_drains_through_outflow():
                       np.c_[-np.ones(28), edge[1:-1]], np.c_[np.ones(28), edge[1:-1]]])
     xy = np.vstack((pts, ring))
     bmask = np.r_[np.ones(len(pts), bool), np.zeros(len(ring), bool)]
-    mesh = mesh_from_points(xy[:, 0], xy[:, 1], bmask=bmask)
+    mesh = uw.meshing.DelaunayMesh(xy[:, 0], xy[:, 1], on_boundary=~bmask, boundary_name="Outflow")
     sp = Quagmire(mesh, downhill_neighbours=1)
     x, y = mesh.X
     sp.set_topography(2.0 - x**2 - y**2)                  # a dome: everything runs to the rim

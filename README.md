@@ -4,8 +4,10 @@
 underworld3 (development branch) mesh. It follows the structure of the original `surfaceprocessing.py`
 (`SurfaceProcesses` base class → `Quagmire` model) and completes it.
 
-- **No stripy.** The mesh comes from `uw.meshing` (gmsh). Cells, the neighbour graph, nodal areas and boundary
-  nodes are read from the mesh's DMPlex.
+- **No stripy.** The mesh comes from `uw.meshing` (gmsh). Cells, the neighbour graph, nodal areas, nodal
+  gradients and boundary nodes are underworld3's `uw.discretisation.MeshTopology` (one layer of overlap).
+  This needs an underworld3 with `MeshTopology` and `uw.meshing.DelaunayMesh` (branch
+  `feature/mesh-topology-accessor` until it is merged into `development`).
 - **UW3 functions where they exist.** MeshVariables for every field, an area-weighted nodal gradient (or
   optionally `uw.systems.Projection`) for the slope,
   `uw.systems.Diffusion` for hillslope diffusion, `uw.function.evaluate` for sympy expressions,
@@ -368,10 +370,9 @@ differs by about 5e-6, because the 25-point cloud is cut at partition seams. Qua
   coordinates and P1 scalar variables by lambdifying it over the nodal arrays (no JIT, no point location); any
   other expression goes through `uw.function.evaluate`.
 - **underworld3 issues met** (worked around in `uwsp`, marked `TODO(BUG)`):
-  - `uw.discretisation.Mesh("<name>.mesh.00000.h5")` reloads a surface in 3-D with two coordinates →
-    `uwsp.load_surface_mesh`;
-  - `MeshVariable.read_timestep` reshapes saved coordinates with `mesh.dim`, failing on a surface in 3-D →
-    `uwsp.read_surface_field`;
+  - fixed in underworld3 since: reloading a surface in 3-D, reading a field on it, its XDMF cell type and the
+    hole along the gmsh seam of `extract_surface`. `uwsp.load_surface_mesh`, `read_surface_field`,
+    `write_surface_timestep`, `fix_manifold_xdmf` and `extract_surface` are deprecated aliases now;
   - `uw.systems.Diffusion.solve` starts from the solution it stored after its previous solve, not from the
     current values of its unknown, so changes made in between are lost → `sp.diffuse(solver, dt)`, which
     shifts all history levels by the external change (so BDF2 keeps its order); `order=1` is backward Euler
