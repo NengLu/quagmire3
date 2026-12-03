@@ -147,10 +147,22 @@ which also couples goSPL, FastScape and Landlab. uwsp enters it through
 - **Examples and tests.** `examples/Coupling/` has a 3-D box and a spherical shell, on underworld3's API. `tests/test_coupling.py` covers tests A–H through the aliases, including parallel invariance on 1, 2 and 4 ranks.
 - **See also.** `examples/Coupling/README.md` maps the old names to underworld3's and lists the known limitations.
 
+## Installation
+
+uwsp is pure Python. Install it into the environment that holds your underworld3 build:
+
+```bash
+git clone https://github.com/NengLu/uwsp.git
+python -m pip install --no-deps ./uwsp              # extras: ./uwsp[plotting,dem]
+```
+
+`--no-deps` keeps pip from replacing the environment's NumPy, PETSc or mpi4py. uwsp needs an underworld3 with
+`mesh.topology`, and `uwsp.coupling` one with `underworld3.coupling.surface`; `import uwsp` says so when it is older.
+The examples and tests also add the repository to `sys.path`, so they run from a clone without installing.
+
 ## Quick start
 
 ```python
-import sys; sys.path.insert(0, "path/to/CouplingQuagmire")
 import sympy, underworld3 as uw
 from uwsp import Quagmire, ErosionDepositionPrecipitation
 

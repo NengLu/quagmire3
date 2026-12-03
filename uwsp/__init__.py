@@ -23,6 +23,13 @@ Hillslope diffusion uses :class:`underworld3.systems.Diffusion` on
 ``Quagmire.topography`` directly; see the examples.
 """
 
+import underworld3 as _uw
+
+# a development build reports version 0.0.0, so test for the feature instead
+if not hasattr(_uw.discretisation, "MeshTopology"):
+    raise ImportError(f"uwsp needs an underworld3 with mesh.topology (underworld3.discretisation.MeshTopology); "
+                      f"the one at {_uw.__file__} has none: update underworld3")
+
 from .surfaceprocessing import SurfaceProcesses, Quagmire
 from .erosion_deposition import ErosionDeposition
 from .erosion_deposition_precipitation import ErosionDepositionPrecipitation
