@@ -1,21 +1,13 @@
-# Coupling uw3 tectonics with surface processes (`uwsp.coupling`)
+# Coupling uw3 tectonics with surface processes
 
-Step 1 of the implementation plan in `Coupling_uw3_tectonics_surface_processes.md`:
-
-- the coupler;
-- the uwsp adapter;
-- a separate, finer surface-process (SP) mesh;
-- cached parallel transfers;
-- sticky-air and ALE feedback;
-- box and sphere.
-
-goSPL and Badlands have adapters that only check the import for now (steps 4 and 5).
+The coupling now lives in underworld3 (`underworld3.coupling.surface`), and these examples run uwsp
+through it. `uwsp.coupling`, where it started, keeps its old names as deprecated aliases of underworld3's.
 
 | File | What it shows |
 |---|---|
 | `Ex1-Box-StickyAir-Coupling.py` / `.ipynb` | 3-D box. Stokes with a crust under sticky air and a buoyant body at depth, coupled every step with uwsp: stream-power erosion, Yuan et al. deposition and hillslope diffusion on a 2-D mesh about 3× finer. Figures go to `output_coupling_ex1/`. |
-| `Ex2-Sphere-StickyAir-Coupling.py` / `.ipynb` | The same on a planet: a spherical shell with sticky air, and uwsp on a `SphericalManifold` with sea level as the base level. The buoyancy of rock and air comes from the SP surface written onto the Stokes mesh (`coupler.update_surface_field`, a level set), because sparse particles in a thin sticky-air layer drive spurious convection at this resolution. Particles still record rock, air and sediment. Figures go to `output_coupling_ex2/`. |
-| `../../tests/test_coupling.py` | Tests A–H of the plan (below). |
+| `Ex2-Sphere-StickyAir-Coupling.py` / `.ipynb` | The same on a planet: a spherical shell with sticky air, and uwsp on a `SphericalManifold` with sea level as the base level. The buoyancy of rock and air comes from the SP surface written onto the Stokes mesh (the `LevelSet` feedback), because sparse particles in a thin sticky-air layer drive spurious convection at this resolution. Particles still record rock, air and sediment. Figures go to `output_coupling_ex2/`. |
+| `../../tests/test_coupling.py` | Tests A–H (below), run through the `uwsp.coupling` aliases. |
 
 Run the examples with `mpiexec -n 4 python Ex1-Box-StickyAir-Coupling.py`. Optional environment variables:
 
@@ -26,44 +18,42 @@ Run the examples with `mpiexec -n 4 python Ex1-Box-StickyAir-Coupling.py`. Optio
 ## The pieces
 
 ```python
-from uwsp.coupling import UwspSurface, TectonicSurfaceCoupler, available_surface_models
+from underworld3.coupling.surface import SurfaceCoupler, StickyAir, ALE, LevelSet
+from underworld3.coupling.surface.backends.uwsp import UwspSurface
 
-surface = UwspSurface(sp, erosion, diffusivity=kappa, geometry="box")   # or "sphere", radius=R0
-coupler = TectonicSurfaceCoupler(mesh, v, surface, feedback="sticky_air",  # or "ale"
-                                 every=1, swarm=swarm, material=material,
-                                 air_index=AIR, sediment_index=SEDIMENT)
+surface = UwspSurface(sp, erosion, kappa=kappa, geometry="box")   # or "sphere", radius=R0
+coupler = SurfaceCoupler(mesh, v, surface, every=1,               # or feedback=ALE()
+                         feedback=StickyAir(swarm, material, air_index=AIR, sediment_index=SEDIMENT))
 for step in range(n_steps):
     stokes.solve()
     swarm.advection(v.sym, dt)
     coupler.step(dt)          # collective: call it on every rank after every Stokes step
 ```
 
-- **`SurfaceInterpolator`** (`transfer.py`) is the S → T transfer and the interpolation of the semi-Lagrangian step.
-  - Each query point is sent to the ranks whose surface cells may contain it. The best cell wins, ties going to the lowest rank, and the vertices and weights are kept.
-  - Each later `apply` is one exchange.
-  - The result is the P1 interpolant, which does not depend on the partition.
-  - Points outside the surface are clamped to its nearest point.
-  - In a box the transfer uses (x, y); on a sphere it uses the direction, so a query point may be at any radius.
-- **`UwspSurface`** (`adapters.py`) wraps `uwsp.Quagmire` and its erosion model. Each coupling interval it does two things:
-  - `move(v_h, U, dt)`: semi-Lagrangian advection, with departure points taken at the mid-point of the trajectory (along great circles on the sphere); then `h += U dt`.
-  - `erode(dt)`: erosion, deposition and diffusion with adaptive sub-steps. It returns Δh_SP and a budget (`eroded`, `deposited`, `filled`, `filled_after_move`, `volume_change`).
-  - `fill_pits` decides how closed depressions are treated:
-    - `"routing"` (default): pits are filled only on the surface the rivers see. Lakes fill by deposition and never above their spill level, and mass is conserved (`volume_change = deposited − eroded`).
-    - `"surface"`: lakes are filled instantly, and the volume added is reported as `filled` and `filled_after_move`.
-    - `False`: no filling.
-- **`TectonicSurfaceCoupler`** (`coupler.py`) runs the coupling interval.
-  - After every step it samples the velocity at the SP nodes, just below the surface.
-  - Sticky air: it averages the displacement over `every` steps, then moves and erodes the SP surface. Rock above the surface becomes air, and air below it becomes sediment.
-  - ALE: the surface follows the flow every step, and the processes run every `every` steps. The top of the mesh is set to the SP surface and the nodes below are stretched along z (box) or the radius (sphere). Horizontal and angular positions never change, so the T-node interpolator is built once.
-- **`zero_net_flux=True`** (coupler option) removes the area-mean normal velocity at the SP nodes, and reports it as `mean_uplift_removed`.
-  - A material surface over a closed, incompressible interior has no net flux.
-  - A coarse Stokes solution with a large viscosity jump (sticky air) can have one, which would lift or sink the whole surface.
-  - In Ex2 at test resolution it was about 20 % of the peak uplift. Both examples use the option.
-- **`coupler.update_surface_field(var)`** writes the SP height onto a P1 variable of the tectonic mesh, for a level-set density such as `(1 - tanh((r - R0 - h) / w)) / 2`.
-- **`GoSPLSurface`, `BadlandsSurface`**: only import checks for now.
-  - `available_surface_models()` reports what is installed.
-  - Creating an adapter raises `ImportError` when the package is missing.
-  - Their methods raise `NotImplementedError`, with what step 4 or 5 will add.
+- **`UwspSurface`** wraps `uwsp.Quagmire` and its erosion model.
+  - `move(v_h, U, dt)`: semi-Lagrangian advection, with departure points at the mid-point of the trajectory (along great circles on the sphere); then `h += U dt`.
+  - `erode(dt)`: erosion, deposition and diffusion with adaptive sub-steps; the budget has `eroded`, `deposited`, `filled` and `volume_change`.
+  - `fill_pits`: `"routing"` (default) fills pits only on the surface the rivers see, so mass is conserved; `"surface"` fills lakes instantly and reports the volume as `filled`; `False` does not fill.
+- **`SurfaceCoupler`** samples the velocity just below the surface after every step, moves and erodes the surface every `every` steps, then runs the feedback:
+  - `StickyAir`: rock above the surface becomes air, air below it becomes sediment;
+  - `ALE`: the top of the mesh goes to the surface, and the nodes below are stretched along z or the radius;
+  - `LevelSet(var)`: the surface height onto a mesh variable, for a level-set density such as `(1 - tanh((r - R0 - h) / w)) / 2`.
+- **`zero_net_flux=True`** removes the area-mean normal velocity at the SP nodes, reported as `mean_uplift_removed`. A coarse Stokes solution across the sticky-air viscosity jump has a net flux that would lift or sink the whole surface (about 20 % of the peak uplift in Ex2 at test resolution). Both examples use it.
+- **Restarts** go through `model.save_state` / `model.load_state` (not for ALE yet).
+
+The old names, and what they are in underworld3:
+
+| `uwsp.coupling` | `underworld3.coupling.surface` |
+|---|---|
+| `TectonicSurfaceCoupler(..., feedback="sticky_air", swarm=, material=, air_index=, sediment_index=)` | `SurfaceCoupler(..., feedback=StickyAir(swarm, material, air_index, sediment_index))` |
+| `TectonicSurfaceCoupler(..., feedback="ale", bottom=)` | `SurfaceCoupler(..., feedback=ALE(bottom))` |
+| `coupler.update_surface_field(var)` | `LevelSet(var)` among the feedback strategies |
+| `UwspSurface(..., diffusivity=, base_level=)` | `backends.uwsp.UwspSurface(..., kappa=)`; the base level comes from the Quagmire |
+| `surface.owned` (graph-local indices) | `surface.topology.owned` (a mask of the mesh's vertices) |
+| budget `filled_after_move` | counted in `filled` |
+| `GoSPLSurface` | `backends.gospl.GosplSurface` |
+| `BadlandsSurface` | not supported yet |
+| `available_surface_models()` | `available_backends()` |
 
 Conventions:
 
@@ -84,9 +74,9 @@ Conventions:
 | sticky air | Box and shell: no rock above the surface and no air below it after the update |
 | F rotation | A bump carried once around the sphere returns; the error and the peak loss shrink with the mesh size |
 | G interval convergence | Error against a run coupled every step falls as the interval shrinks (8 → 4 → 2 steps) |
-| H external codes | goSPL / Badlands: import checks only |
+| H external codes | goSPL is underworld3's backend; Badlands is not supported yet; the old names warn |
 
-All 21 coupling tests pass in serial and on 2 and 4 ranks. On 2 and 4 ranks pytest skips the three D tests, which start their own MPI runs on 1, 2 and 4 ranks. The earlier uwsp tests still pass (23).
+All 22 coupling tests pass in serial, and 19 on 2 ranks, where pytest skips the three D tests (they start their own MPI runs on 1, 2 and 4 ranks). The other uwsp tests still pass (61).
 
 ## Changes to uwsp that the parallel tests required
 

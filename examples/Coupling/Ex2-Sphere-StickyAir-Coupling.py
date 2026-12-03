@@ -29,7 +29,8 @@ import underworld3 as uw
 
 sys.path.insert(0, "../..")          # the CouplingQuagmire folder that holds uwsp/
 from uwsp import Quagmire, ErosionDepositionPrecipitation
-from uwsp.coupling import UwspSurface, TectonicSurfaceCoupler
+from underworld3.coupling.surface import SurfaceCoupler, StickyAir, LevelSet
+from underworld3.coupling.surface.backends.uwsp import UwspSurface
 
 R0, R_air, R_inner = 1.0, 1.15, 0.55          # surface, top of the sticky air, core-mantle boundary
 shell_cell = float(os.environ.get("EX_SHELL_CELL", 0.12))     # Stokes mesh size
@@ -65,7 +66,7 @@ blob = sympy.exp(-((x - 0.8) ** 2 + y**2 + (z - 0.1) ** 2) / 0.12**2)   # buoyan
 
 # Buoyancy from the SP surface itself (a level set), not from the particles: at this coarse
 # resolution the particle proxy in a thin sticky-air layer is noisy enough to drive spurious
-# convection. h_T holds the SP height above each node (TectonicSurfaceCoupler.update_surface_field).
+# convection. h_T holds the SP height above each node (the coupler's `LevelSet` feedback).
 h_T = uw.discretisation.MeshVariable("h_T", mesh, 1, degree=1)
 interface_width = 0.5 * shell_cell
 rock_fraction = 0.5 * (1.0 - sympy.tanh((r - R0 - h_T.sym[0]) / interface_width))
@@ -97,14 +98,14 @@ continent = 0.02 * sympy.exp(-((ex - 0.9) ** 2 + ey**2 + (ez - 0.2) ** 2) / 0.5*
 sp.set_topography(continent + 1.0e-3 * sympy.sin(9.0 * ex + 1.0) * sympy.cos(7.0 * ey + 2.0) * sympy.cos(5.0 * ez))
 erosion = ErosionDepositionPrecipitation(sp, precipitation=1.0, m=0.5, n=1.0, d=0.0,
                                          erodibility=erodibility, G=deposition_G, uplift=0.0)
-surface = UwspSurface(sp, erosion, diffusivity=diffusivity, geometry="sphere", radius=R0,
-                      fixed_boundary=False, base_level=0.0)          # fill_pits="routing"
+surface = UwspSurface(sp, erosion, kappa=diffusivity, geometry="sphere", radius=R0,
+                      fixed_boundary=False)          # fill_pits="routing"; base level from sp
 
-coupler = TectonicSurfaceCoupler(mesh, v, surface, feedback="sticky_air", every=every,
-                                 swarm=swarm, material=material, air_index=AIR, sediment_index=SEDIMENT,
-                                 sync_initial=False, zero_net_flux=True)   # see the note below
+level_set = LevelSet(h_T)
+coupler = SurfaceCoupler(mesh, v, surface, every=every, sync_initial=False, zero_net_flux=True,  # see below
+                         feedback=(StickyAir(swarm, material, air_index=AIR, sediment_index=SEDIMENT), level_set))
 
-coupler.update_surface_field(h_T)
+level_set.update()      # the coupler updates h_T after every interval
 points = np.asarray(swarm.coords)
 h_p, _ = coupler.surface_height(points)
 material.array[:, 0, 0] = np.where(np.linalg.norm(points, axis=1) <= R0 + h_p, ROCK, AIR)
@@ -180,13 +181,12 @@ for step in range(n_steps):
     dt = min(0.5 * float(stokes.estimate_dt()), dt_max)
     swarm.advection(v.sym, dt)
     info = coupler.step(dt)
-    coupler.update_surface_field(h_T)
     time += dt
     if info.get("coupled"):
         uw.pprint(f"step {step:3d}  t = {time:8.3f}  dt = {dt:7.3f}  mean uplift removed = {info['mean_uplift_removed']:.1e}  "
                   f"max|Δh_SP| = {info['max_abs_dh']:.2e}  eroded = {info['eroded']:.3e}  "
                   f"deposited = {info['deposited']:.3e}  "
-                  f"pits filled = {info['filled'] + info['filled_after_move']:.3e}  "
+                  f"pits filled = {info['filled']:.3e}  "
                   f"particles eroded / deposited = {info['particles_eroded']} / {info['particles_deposited']}")
 
 # %% [markdown]
@@ -202,4 +202,4 @@ plot_section(f"Section z = 0.1 at t = {time:.1f}", "ex2_section.png")
 budget = coupler.history
 uw.pprint(f"total eroded = {sum(b['eroded'] for b in budget):.4e}, "
           f"deposited = {sum(b['deposited'] for b in budget):.4e}, "
-          f"pits filled = {sum(b['filled'] + b['filled_after_move'] for b in budget):.4e}")
+          f"pits filled = {sum(b['filled'] for b in budget):.4e}")

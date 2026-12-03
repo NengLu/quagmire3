@@ -24,7 +24,6 @@ import underworld3 as uw
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "examples", "Benchmarks"))
 from benchmark_utils import disc_points, make_surface  # noqa: E402  (also puts uwsp on the path)
-from uwsp import _topology  # noqa: E402
 
 pytestmark = pytest.mark.level_1
 
@@ -150,7 +149,7 @@ def test_fields_filled_on_access_are_never_stale():
         sp._set_height(h0 * factor)
         o = sp._owned
         area = sp.cumulative_flow(sp.area)
-        gradient = _topology.nodal_gradient(sp._height, sp._tris, sp._tri_area, sp._tri_grad, sp.npoints)
+        gradient = sp._graph.gradient(sp._height)
         slope = np.linalg.norm(gradient, axis=1)
         # through _graph_values of the variables, without touching the attributes first
         assert _max(np.max(np.abs(sp._graph_values(sp._upstream_area_var)[o] - area[o]))) < 1e-10

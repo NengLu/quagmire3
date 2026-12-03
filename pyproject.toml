@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "uwsp"
+version = "0.1.0"
+description = "Quagmire surface processes rebuilt on underworld3"
+readme = "README.md"
+requires-python = ">=3.11"
+# underworld3, petsc4py and mpi4py come from the underworld3 build (./uw build), not from PyPI
+dependencies = ["numpy", "scipy", "sympy"]
+
+[project.optional-dependencies]
+plotting = ["matplotlib", "cartopy", "pyvista"]
+dem = ["rasterio"]
+
+[tool.setuptools.packages.find]
+include = ["uwsp", "uwsp.*"]
+namespaces = false

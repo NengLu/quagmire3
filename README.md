@@ -4,8 +4,11 @@
 underworld3 (development branch) mesh. It follows the structure of the original `surfaceprocessing.py`
 (`SurfaceProcesses` base class → `Quagmire` model) and completes it.
 
-- **No stripy.** The mesh comes from `uw.meshing` (gmsh). Cells, the neighbour graph, nodal areas and boundary
-  nodes are read from the mesh's DMPlex.
+- **No stripy.** The mesh comes from `uw.meshing` (gmsh). Cells, the neighbour graph, nodal areas, nodal
+  gradients and boundary nodes are underworld3's `uw.discretisation.MeshTopology` (one layer of overlap).
+  This needs an underworld3 with `MeshTopology` and `uw.meshing.DelaunayMesh` (branch
+  `feature/mesh-topology-accessor` until it is merged into `development`). `uwsp.coupling` also needs
+  underworld3's `underworld3.coupling.surface` (branch `feature/surface-coupling`).
 - **UW3 functions where they exist.** MeshVariables for every field, an area-weighted nodal gradient (or
   optionally `uw.systems.Projection`) for the slope,
   `uw.systems.Diffusion` for hillslope diffusion, `uw.function.evaluate` for sympy expressions,
@@ -16,7 +19,7 @@ underworld3 (development branch) mesh. It follows the structure of the original 
   with `_`, docstrings use NumPy/Sphinx style with `:math:`, and output goes through `uw.pprint`.
 - **Beyond Quagmire.**
   - precipitation-driven erosion with deposition (goSPL / Husson et al. 2022);
-  - coupling to uw3 tectonics (box and sphere);
+  - coupling to uw3 tectonics (box and sphere), now in underworld3;
   - spherical surfaces;
   - six benchmarks against analytic solutions.
 - **New defaults (since 2026-11-16/18), chosen from the benchmarks.**
@@ -38,7 +41,7 @@ CouplingQuagmire/
 │   ├── meshing.py             # meshes from points (Delaunay), surface output and reload helpers
 │   ├── dem.py                 # GeoTIFF reading / writing, global raster sampling
 │   ├── _topology.py           # DMPlex -> cells, edge graph, nodal area, boundary nodes; ntriw
-│   └── coupling/              # uw3 tectonics <-> surface processes: transfer, adapters, coupler
+│   └── coupling/              # deprecated aliases of underworld3.coupling.surface
 ├── data/                      # DEMs used by the examples (ETOPO1, GA 9s DEM of Tasmania, ...)
 ├── docs/
 │   ├── uwsp_summary.md        # overview: algorithms, benchmarks, examples, tests, Quagmire vs uwsp (with figures)
@@ -58,7 +61,7 @@ CouplingQuagmire/
 └── tests/
     ├── test_uwsp_flow_routing.py
     ├── test_uwsp_precipitation.py
-    ├── test_coupling.py       # coupling tests A-H (+ coupling_cases.py, coupling_parallel_case.py)
+    ├── test_coupling.py       # coupling tests A-H through the aliases (+ coupling_cases.py, coupling_parallel_case.py)
     ├── test_benchmarks.py     # fast versions of examples/Benchmarks (B1-B6)
     └── test_uwsp_rebuild.py   # the faster network rebuild: same receivers and matrices, exact block solve, fields filled on access
 ```
@@ -134,19 +137,32 @@ second order (B4).
 
 ## Coupling: uw3 tectonics with surface processes
 
-`uwsp.coupling` is step 1 of the coupling plan (`Coupling_uw3_tectonics_surface_processes.md`).
+The coupling started here as `uwsp.coupling` and now lives in underworld3 (`underworld3.coupling.surface`),
+which also couples goSPL, FastScape and Landlab. uwsp enters it through
+`underworld3.coupling.surface.backends.uwsp.UwspSurface`; `uwsp.coupling` keeps its names as deprecated aliases.
 
 - **Coupling scheme.** A staggered coupling in which the surface-process model owns a separate, finer, Eulerian surface. The Stokes velocity is averaged over the coupling interval. The topography is advected semi-Lagrangian and uplifted, then eroded and deposited by uwsp, and fed back to uw3. The feedback is either a sticky-air material swap or ALE (top of the mesh moved to the surface).
 - **Geometry.** Box and sphere.
 - **Parallel.** All transfers are partition-independent.
-- **External codes.** goSPL and Badlands adapters only check the import for now.
-- **Examples and tests.** `examples/Coupling/` has a 3-D box and a spherical shell. `tests/test_coupling.py` covers tests A–H, including parallel invariance on 1, 2 and 4 ranks.
-- **See also.** `examples/Coupling/README.md` explains the pieces and the known limitations.
+- **Examples and tests.** `examples/Coupling/` has a 3-D box and a spherical shell, on underworld3's API. `tests/test_coupling.py` covers tests A–H through the aliases, including parallel invariance on 1, 2 and 4 ranks.
+- **See also.** `examples/Coupling/README.md` maps the old names to underworld3's and lists the known limitations.
+
+## Installation
+
+uwsp is pure Python. Install it into the environment that holds your underworld3 build:
+
+```bash
+git clone https://github.com/NengLu/uwsp.git
+python -m pip install --no-deps ./uwsp              # extras: ./uwsp[plotting,dem]
+```
+
+`--no-deps` keeps pip from replacing the environment's NumPy, PETSc or mpi4py. uwsp needs an underworld3 with
+`mesh.topology`, and `uwsp.coupling` one with `underworld3.coupling.surface`; `import uwsp` says so when it is older.
+The examples and tests also add the repository to `sys.path`, so they run from a clone without installing.
 
 ## Quick start
 
 ```python
-import sys; sys.path.insert(0, "path/to/CouplingQuagmire")
 import sympy, underworld3 as uw
 from uwsp import Quagmire, ErosionDepositionPrecipitation
 
@@ -368,10 +384,9 @@ differs by about 5e-6, because the 25-point cloud is cut at partition seams. Qua
   coordinates and P1 scalar variables by lambdifying it over the nodal arrays (no JIT, no point location); any
   other expression goes through `uw.function.evaluate`.
 - **underworld3 issues met** (worked around in `uwsp`, marked `TODO(BUG)`):
-  - `uw.discretisation.Mesh("<name>.mesh.00000.h5")` reloads a surface in 3-D with two coordinates →
-    `uwsp.load_surface_mesh`;
-  - `MeshVariable.read_timestep` reshapes saved coordinates with `mesh.dim`, failing on a surface in 3-D →
-    `uwsp.read_surface_field`;
+  - fixed in underworld3 since: reloading a surface in 3-D, reading a field on it, its XDMF cell type and the
+    hole along the gmsh seam of `extract_surface`. `uwsp.load_surface_mesh`, `read_surface_field`,
+    `write_surface_timestep`, `fix_manifold_xdmf` and `extract_surface` are deprecated aliases now;
   - `uw.systems.Diffusion.solve` starts from the solution it stored after its previous solve, not from the
     current values of its unknown, so changes made in between are lost → `sp.diffuse(solver, dt)`, which
     shifts all history levels by the external change (so BDF2 keeps its order); `order=1` is backward Euler

@@ -6,8 +6,8 @@ sparse *downhill matrix* :math:`\mathbf{D}` built on the node graph of a mesh.
 This module rebuilds that machinery on top of an underworld3 mesh:
 
 * the mesh comes from :mod:`underworld3.meshing` (gmsh), not from stripy;
-* the node graph, cell table, nodal areas and boundary nodes are read from the
-  mesh's DMPlex (see :mod:`uwsp._topology`);
+* the node graph, cell table, nodal areas, nodal gradient and boundary nodes
+  are underworld3's (:class:`underworld3.discretisation.MeshTopology`);
 * fields are :class:`underworld3.discretisation.MeshVariable` objects, so every
   result can be used directly in sympy expressions (``var.sym``), in
   :func:`underworld3.function.evaluate`, and in underworld3 solvers;
@@ -280,24 +280,19 @@ class Quagmire(SurfaceProcesses):
         self._report("node graph", t)
 
     def _build_node_graph(self):
-        """Read the node graph from the plex onto a 1-cell-overlap clone of the mesh DM.
+        """The node graph: underworld3's vertex graph of the mesh with one layer of overlap.
 
         Flow routing needs the *complete* neighbourhood of every owned node.
         The solver DM is not overlapped, so a node on a partition seam does not
-        see the cells beyond it. The graph therefore lives on a clone with one
-        layer of overlap and its own P1 section, exactly as Quagmire used an
-        overlapped DM. In serial the clone is the mesh DM itself.
+        see the cells beyond it. The graph therefore lives on
+        :class:`underworld3.discretisation.MeshTopology` with ``overlap=1``, a
+        clone of the mesh DM with one P1 dof per vertex, as Quagmire used an
+        overlapped DM. Graph node ``i`` is vertex ``i`` of that topology.
         """
         mesh = self._mesh
 
-        dm = mesh.dm.clone()
-        if uw.mpi.size > 1:
-            dm.distributeOverlap(1)
-        v_start, v_end = dm.getDepthStratum(0)
-        section = PETSc.Section().create(comm=dm.comm)
-        _topology.fill_section(section, dm, np.arange(v_start, v_end), 1)
-        dm.setLocalSection(section)
-
+        self._graph = uw.discretisation.MeshTopology(mesh, overlap=1)
+        dm = self._graph.dm
         self.dm = dm
         self.gvec = dm.createGlobalVector()
         self.lvec = dm.createLocalVector()
@@ -306,18 +301,9 @@ class Quagmire(SurfaceProcesses):
         self._dDX = self.gvec.duplicate()
         self.npoints = self.lvec.getSize()
 
-        # Ghost nodes are the vertices that are leaves of the point SF. Their
-        # matrix rows belong to another rank, so the row map sends them to -1
-        # (dropped by MatSetValuesLocal); columns keep the true global index.
-        _, dof = _topology.vertex_offsets(dm, section)
-        ghost = np.zeros(self.npoints, dtype=bool)
-        if dm.comm.size > 1:
-            _, leaves, remote = dm.getPointSF().getGraph()
-            if leaves is None:
-                leaves = np.arange(len(remote))
-            leaves = np.asarray(leaves)
-            ghost_vertices = leaves[(leaves >= v_start) & (leaves < v_end)]
-            ghost[dof[ghost_vertices - v_start]] = True
+        # Ghost nodes belong to another rank, so the row map sends their matrix rows
+        # to -1 (dropped by MatSetValuesLocal); columns keep the true global index.
+        ghost = ~self._graph.owned
         self._owned = np.where(~ghost)[0]
         self._owned_mask = ~ghost
 
@@ -327,18 +313,10 @@ class Quagmire(SurfaceProcesses):
         self.lgmap_row = PETSc.LGMap().create(row, comm=dm.comm)
         self.sizes = (self.gvec.getSizes(), self.gvec.getSizes())
 
-        # Node coordinates in graph order
-        cdim = dm.getCoordinateDim()
-        coord_offsets = _topology.vertex_offsets(dm, dm.getCoordinateSection())[1]
-        flat = dm.getCoordinatesLocal().array
-        self.coords = np.empty((self.npoints, cdim))
-        self.coords[dof] = flat[coord_offsets[:, None] + np.arange(cdim)]
-
-        # Graph tables
-        self._cells = _topology.cell_vertex_table(dm, section)
-        edges = _topology.edge_table(dm, section)
+        self.coords = self._graph.coords
+        self._cells = self._graph.cells
         self.natural_neighbours, self.natural_neighbours_count = _topology.natural_neighbour_table(
-            edges, self.npoints
+            self._graph.edges, self.npoints
         )
         self.natural_neighbours_mask = self.natural_neighbours != -1
         if not np.array_equal(self.natural_neighbours[:, 0], np.arange(self.npoints)):
@@ -353,30 +331,23 @@ class Quagmire(SurfaceProcesses):
         self._nb_distance = np.linalg.norm(self.coords[self._nb_safe] - self.coords[:, None, :], axis=2)
         self._nb_tie = np.where(self.natural_neighbours_mask, self._tie_key[self._nb_safe], np.inf)
 
-        area = _topology.nodal_area(dm, self._cells, self.npoints, coords=self.coords)
-        self._tris, self._tri_area, self._tri_grad = _topology.triangle_geometry(self.coords, self._cells)
-        self.area = self._sync(area)
+        self.area = self._graph.lumped_area
 
-        if self._outflow_boundaries is None and "Outflow" in mesh.boundaries.__members__:
+        names = [b.name for b in mesh.boundaries]
+        if self._outflow_boundaries is not None:
+            outflow = list(self._outflow_boundaries)
+        elif "Outflow" in names:
             # point-cloud meshes (uwsp.mesh_from_points): the bmask=False nodes
-            label_values = [("Outflow", mesh.boundaries.Outflow.value)]
-        elif self._outflow_boundaries is None:
-            label_values = [("All_Boundaries", 1001)]
+            outflow = ["Outflow"]
         else:
-            label_values = [
-                (name, mesh.boundaries[name].value) for name in self._outflow_boundaries
-            ]
+            outflow = ["All_Boundaries"] if "All_Boundaries" in names else []
         self._boundary_mask = np.ones(self.npoints, dtype=bool)
-        self._boundary_mask[_topology.boundary_vertices(dm, section, label_values)] = False
+        if outflow:
+            self._boundary_mask[self._graph.boundary_vertices(*outflow)] = False
         self.bmask = self._boundary_mask.copy()
 
-        # Map between graph nodes this rank owns and the local dofs of the P1
-        # mesh variables (same points, possibly in a different order).
-        tree = uw.kdtree.KDTree(np.ascontiguousarray(self.topography.coords_nd))
-        distance, var_index = tree.query(self.coords[self._owned], k=1, sqr_dists=False)
-        if distance.size and distance.max() > 1.0e-10 * max(1.0, np.abs(self.coords).max()):
-            raise RuntimeError("Node graph and mesh-variable dofs do not coincide")
-        self._var_index = np.asarray(var_index, dtype=np.int64)
+        # an owned node is on this rank's part of the mesh: a row of the P1 variables' arrays
+        self._var_index = np.asarray(self._graph.mesh_vertex[self._owned], dtype=np.int64)
 
         self._write_variable(self.nodal_area, self.area)
         self._write_variable(self.mask, self.bmask.astype(float))
@@ -565,9 +536,7 @@ class Quagmire(SurfaceProcesses):
     def _pending_values(self, name):
         """Graph array of a field that is filled on access (computes the nodal slope once)."""
         if name == "slope" and self._pending.get("slope") is None and self.slope_method == "nodal":
-            gradient = _topology.nodal_gradient(self._height, self._tris, self._tri_area,
-                                                self._tri_grad, self.npoints)
-            self._pending["slope"] = self._sync(np.linalg.norm(gradient, axis=1))
+            self._pending["slope"] = np.linalg.norm(self._graph.gradient(self._height), axis=1)
         return self._pending[name]
 
     def _flush(self, name):
@@ -695,11 +664,7 @@ class Quagmire(SurfaceProcesses):
         Use it with ``sp.topography.coords`` for plotting, e.g.
         ``plt.tripcolor(x, y, sp.simplices, sp.topography.array[:, 0, 0])``.
         """
-        index_set, subdm = self._mesh.dm.createSubDM(self.topography.field_id)
-        cells = _topology.cell_vertex_table(self._mesh.dm, subdm.getLocalSection())
-        index_set.destroy()
-        subdm.destroy()
-        return cells
+        return self._mesh.topology.cells
 
     def node_neighbours(self, node):
         """Edge neighbours of a node, both as local dofs of the P1 mesh variables."""

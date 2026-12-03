@@ -1,16 +1,30 @@
-"""Coupling of uw3 tectonic models with surface-process models.
+"""Deprecated: the coupling of uw3 tectonics with surface processes is now
+:mod:`underworld3.coupling.surface`.
 
-* :class:`SurfaceInterpolator` — parallel interpolation of a surface field at arbitrary points.
-* :class:`SurfaceModel` — the adapter interface; :class:`UwspSurface` (uwsp, complete),
-  :class:`GoSPLSurface` and :class:`BadlandsSurface` (import checks only, for now).
-* :class:`TectonicSurfaceCoupler` — staggered coupling of a uw3 Stokes model with a surface model,
-  in a box or on a sphere, with sticky-air or ALE feedback.
+These names forward to it and warn:
+
+* ``TectonicSurfaceCoupler`` is ``SurfaceCoupler`` with a ``StickyAir`` or ``ALE``
+  feedback strategy, and its ``update_surface_field`` is the ``LevelSet`` strategy;
+* ``UwspSurface`` is ``underworld3.coupling.surface.backends.uwsp.UwspSurface``,
+  whose ``diffusivity`` is called ``kappa``;
+* ``GoSPLSurface`` is ``backends.gospl.GosplSurface``; Badlands is not supported yet.
+
+Nothing is imported until a name is used, so ``import uwsp`` still works with an
+underworld3 that has no surface coupling.
 """
 
-from .transfer import SurfaceInterpolator, unit_vectors
-from .adapters import (SurfaceModel, UwspSurface, GoSPLSurface, BadlandsSurface,
-                       available_surface_models)
-from .coupler import TectonicSurfaceCoupler
+import warnings
 
 __all__ = ["SurfaceInterpolator", "unit_vectors", "SurfaceModel", "UwspSurface", "GoSPLSurface",
            "BadlandsSurface", "available_surface_models", "TectonicSurfaceCoupler"]
+
+
+def __getattr__(name):
+    if name not in __all__:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from . import _aliases
+    if name == "SurfaceModel":
+        # a base class has no call to warn from
+        warnings.warn("uwsp.coupling.SurfaceModel is deprecated: use underworld3.coupling.surface.SurfaceModel",
+                      DeprecationWarning, stacklevel=2)
+    return getattr(_aliases, name)
