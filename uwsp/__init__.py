@@ -39,4 +39,4 @@ __all__ = ["SurfaceProcesses", "Quagmire", "ErosionDeposition", "ErosionDepositi
            "extract_surface", "write_surface_timestep", "fix_manifold_xdmf", "mesh_from_points",
            "mesh_from_spherical_points", "lonlat_to_xyz", "interpolate_points", "load_surface_mesh", "read_surface_field",
            "icosahedral_points"]
-from . import coupling  # noqa: E402  (tectonics <-> surface processes)
+from . import coupling  # noqa: E402  (deprecated aliases of underworld3.coupling.surface)

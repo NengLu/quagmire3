@@ -7,7 +7,8 @@ underworld3 (development branch) mesh. It follows the structure of the original 
 - **No stripy.** The mesh comes from `uw.meshing` (gmsh). Cells, the neighbour graph, nodal areas, nodal
   gradients and boundary nodes are underworld3's `uw.discretisation.MeshTopology` (one layer of overlap).
   This needs an underworld3 with `MeshTopology` and `uw.meshing.DelaunayMesh` (branch
-  `feature/mesh-topology-accessor` until it is merged into `development`).
+  `feature/mesh-topology-accessor` until it is merged into `development`). `uwsp.coupling` also needs
+  underworld3's `underworld3.coupling.surface` (branch `feature/surface-coupling`).
 - **UW3 functions where they exist.** MeshVariables for every field, an area-weighted nodal gradient (or
   optionally `uw.systems.Projection`) for the slope,
   `uw.systems.Diffusion` for hillslope diffusion, `uw.function.evaluate` for sympy expressions,
@@ -18,7 +19,7 @@ underworld3 (development branch) mesh. It follows the structure of the original 
   with `_`, docstrings use NumPy/Sphinx style with `:math:`, and output goes through `uw.pprint`.
 - **Beyond Quagmire.**
   - precipitation-driven erosion with deposition (goSPL / Husson et al. 2022);
-  - coupling to uw3 tectonics (box and sphere);
+  - coupling to uw3 tectonics (box and sphere), now in underworld3;
   - spherical surfaces;
   - six benchmarks against analytic solutions.
 - **New defaults (since 2026-11-16/18), chosen from the benchmarks.**
@@ -40,7 +41,7 @@ CouplingQuagmire/
 │   ├── meshing.py             # meshes from points (Delaunay), surface output and reload helpers
 │   ├── dem.py                 # GeoTIFF reading / writing, global raster sampling
 │   ├── _topology.py           # DMPlex -> cells, edge graph, nodal area, boundary nodes; ntriw
-│   └── coupling/              # uw3 tectonics <-> surface processes: transfer, adapters, coupler
+│   └── coupling/              # deprecated aliases of underworld3.coupling.surface
 ├── data/                      # DEMs used by the examples (ETOPO1, GA 9s DEM of Tasmania, ...)
 ├── docs/
 │   ├── uwsp_summary.md        # overview: algorithms, benchmarks, examples, tests, Quagmire vs uwsp (with figures)
@@ -60,7 +61,7 @@ CouplingQuagmire/
 └── tests/
     ├── test_uwsp_flow_routing.py
     ├── test_uwsp_precipitation.py
-    ├── test_coupling.py       # coupling tests A-H (+ coupling_cases.py, coupling_parallel_case.py)
+    ├── test_coupling.py       # coupling tests A-H through the aliases (+ coupling_cases.py, coupling_parallel_case.py)
     ├── test_benchmarks.py     # fast versions of examples/Benchmarks (B1-B6)
     └── test_uwsp_rebuild.py   # the faster network rebuild: same receivers and matrices, exact block solve, fields filled on access
 ```
@@ -136,14 +137,15 @@ second order (B4).
 
 ## Coupling: uw3 tectonics with surface processes
 
-`uwsp.coupling` is step 1 of the coupling plan (`Coupling_uw3_tectonics_surface_processes.md`).
+The coupling started here as `uwsp.coupling` and now lives in underworld3 (`underworld3.coupling.surface`),
+which also couples goSPL, FastScape and Landlab. uwsp enters it through
+`underworld3.coupling.surface.backends.uwsp.UwspSurface`; `uwsp.coupling` keeps its names as deprecated aliases.
 
 - **Coupling scheme.** A staggered coupling in which the surface-process model owns a separate, finer, Eulerian surface. The Stokes velocity is averaged over the coupling interval. The topography is advected semi-Lagrangian and uplifted, then eroded and deposited by uwsp, and fed back to uw3. The feedback is either a sticky-air material swap or ALE (top of the mesh moved to the surface).
 - **Geometry.** Box and sphere.
 - **Parallel.** All transfers are partition-independent.
-- **External codes.** goSPL and Badlands adapters only check the import for now.
-- **Examples and tests.** `examples/Coupling/` has a 3-D box and a spherical shell. `tests/test_coupling.py` covers tests A–H, including parallel invariance on 1, 2 and 4 ranks.
-- **See also.** `examples/Coupling/README.md` explains the pieces and the known limitations.
+- **Examples and tests.** `examples/Coupling/` has a 3-D box and a spherical shell, on underworld3's API. `tests/test_coupling.py` covers tests A–H through the aliases, including parallel invariance on 1, 2 and 4 ranks.
+- **See also.** `examples/Coupling/README.md` maps the old names to underworld3's and lists the known limitations.
 
 ## Quick start
 
