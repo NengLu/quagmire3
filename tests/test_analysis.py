@@ -1,22 +1,29 @@
-"""Tests of quagmire3.analysis: tree sums, chi / ksn at steady state, basins, sediment budget, I/O.
+"""5. Analysis and figures (``quagmire3.analysis``, ``quagmire3.vis``).
 
 The steady-state checks use the analytic stream-power solution: with uplift U,
 erodibility K, m = 0.5, n = 1, every channel has S = (U/K) A^-0.5, so ksn = U/K,
 z is linear in chi for theta_ref = 0.5, and the best concavity is 0.5.
+
+* tree sums (pointer jumping) against a walk down the receivers; cycles are flagged;
+* ``RiverNetwork``: chi, ksn (slope-area and regression), the trunk, theta sensitivity, slope-area fit,
+  the network's structure, and ``theta_ref`` as a ``uw.expression``;
+* ``Basins``: areas add up to the surface, hypsometry, mean ksn;
+* ``write_output`` / ``ModelOutput`` and ``SedimentBudget``: the saved run reads back, and the
+  sediment budget closes;
+* the figures of ``quagmire3.vis`` draw (serial, Agg backend).
+
 Runs on 1 or several ranks (the network is gathered on every rank).
 """
-import os
-import sys
-
 import numpy as np
 import pytest
 import sympy
+import underworld3 as uw
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+from quagmire3 import Quagmire, ErosionDepositionPrecipitation
+from quagmire3 import analysis, vis
+from _helpers import noise, fill_pits, shared_path
 
-import underworld3 as uw  # noqa: E402
-from quagmire3 import Quagmire, ErosionDepositionPrecipitation  # noqa: E402
-from quagmire3 import analysis  # noqa: E402
+pytestmark = pytest.mark.level_1
 
 U, K = 1.0e-3, 1.0e-5
 
@@ -31,31 +38,18 @@ def _mesh(Lx, Ly, dx, outflow):
     return uw.meshing.DelaunayMesh(x, y, on_boundary=outflow(x, y, edge), boundary_name="Outflow")
 
 
-def _noise(sp):
-    xy = np.asarray(sp.topography.coords)
-    r = np.mod(np.sin(12.9898 * xy[:, 0] / 500 + 78.233 * xy[:, 1] / 500) * 43758.5453, 1.0)
-    return r * sp.mask.array[:, 0, 0]
-
-
-def _fill(sp):
-    for _ in range(50):
-        if sp.identify_global_low_points(ref_height=-1.0e300) == 0:
-            return
-        sp.low_points_swamp_fill(ref_height=-1.0e300)
-
-
 @pytest.fixture(scope="module")
 def steady():
     """A 20 x 15 km block at steady state between uplift and stream power."""
     mesh = _mesh(20.0e3, 15.0e3, 500.0, lambda x, y, edge: edge)
     sp = Quagmire(mesh, downhill_neighbours=1)
-    sp.set_topography(_noise(sp))
-    _fill(sp)
+    sp.set_topography(noise(sp))
+    fill_pits(sp)
     ed = ErosionDepositionPrecipitation(sp, precipitation=1.0, m=0.5, n=1.0, d=0.0, erodibility=K,
                                         uplift=U * sp.mask.sym[0])
     while ed.time < 2.0e6:
         ed.solve(timestep=0.5 * ed.estimate_dt())
-        _fill(sp)
+        fill_pits(sp)
     return sp, ed
 
 
@@ -173,15 +167,14 @@ def test_hypsometric_curve_of_uniform_heights():
 def test_sediment_budget_and_output(tmp_path_factory):
     """A range eroding into a basin with deposition (G = 1): rates close the mass balance,
     and the volumes from the topography match the time-integrated rates."""
-    path = str(tmp_path_factory.mktemp("qx")) if uw.mpi.rank == 0 else None
-    path = uw.mpi.comm.bcast(path)
+    path = shared_path(tmp_path_factory.mktemp("qx"))
     mesh = _mesh(16.0e3, 8.0e3, 500.0, lambda x, y, edge: x > 16.0e3 - 1.0)
     sp = Quagmire(mesh, downhill_neighbours=1)
     x, _ = mesh.X
     uplift = 0.5e-3 * (1 - sympy.tanh((x - 8.0e3) / 1.0e3)) * sp.mask.sym[0]
-    sp.set_topography(_noise(sp) + 1.0e-3 * (16.0e3 - np.asarray(sp.topography.coords)[:, 0])
+    sp.set_topography(noise(sp) + 1.0e-3 * (16.0e3 - np.asarray(sp.topography.coords)[:, 0])
                       * sp.mask.array[:, 0, 0])
-    _fill(sp)
+    fill_pits(sp)
     ed = ErosionDepositionPrecipitation(sp, precipitation=1.0, m=0.5, n=1.0, d=0.0, erodibility=K, G=1.0,
                                         uplift=uplift)
     fields = [ed.erosion_rate, ed.deposition_rate]
@@ -216,3 +209,45 @@ def test_sediment_budget_and_output(tmp_path_factory):
     net_rates = integ["production"][-1] - integ["deposition"][-1]
     assert vol["exported"][-1] == pytest.approx(net_rates, rel=0.05)
     assert vol["deposited"][-1] > 0
+    nodes, flux = budget.outlet_fluxes(top=3)
+    assert len(nodes) == 3 and np.all(np.diff(flux) <= 0)
+    assert budget.depocentre()["volume"] == pytest.approx(vol["deposited"][-1], rel=1e-12)
+
+    if uw.mpi.size == 1:                                        # the budget figure (serial)
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        ax = vis.plot_sediment_budget(budget, time_scale=1e-6, volume_scale=1e-9)
+        assert len(ax.lines) == 6                               # three volumes from the topography + three from the rates
+        plt.close("all")
+
+
+# ------------------------------------------------------------------ figures
+
+@pytest.mark.skipif(uw.mpi.size > 1, reason="the figures are drawn on one process")
+def test_figures_draw(steady):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    sp, ed = steady
+    net = analysis.RiverNetwork(sp, area_threshold=1.0e6, theta_ref=0.5)
+    basins = analysis.Basins(net, largest=4)
+    fig, axes = plt.subplots(3, 3, figsize=(12, 10))
+    ax = axes.ravel()
+    vis.plot_map(sp, sp.topography, ax=ax[0], scale=1e-3)
+    vis.plot_chi_map(net, ax=ax[1], scale=1e-3)
+    vis.plot_ksn_map(net, ax=ax[2], scale=1e-3)
+    vis.plot_basins(basins, ax=ax[3], scale=1e-3)
+    vis.plot_chi_profiles(net, basin=0, ax=ax[4])
+    vis.plot_profiles(net.trunk(0), ax=ax[5], colorby="ksn")
+    sa = vis.plot_slope_area(net, ax=ax[6])
+    thetas, r2, best = net.theta_sensitivity(np.arange(0.3, 0.71, 0.1), basin=0)
+    vis.plot_theta_sensitivity(thetas, r2, ax=ax[7])
+    vis.plot_hypsometry(basins, ax=ax[8])
+    assert abs(sa["theta"] - 0.5) < 0.01
+    assert all(a.has_data() for a in ax)
+    plt.close(fig)
+    fig, axes = vis.plot_fields(sp, {"h": sp.topography, "E": ed.erosion_rate})
+    assert np.size(axes) == 2
+    plt.close("all")
