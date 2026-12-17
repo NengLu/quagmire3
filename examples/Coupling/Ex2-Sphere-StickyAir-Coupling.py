@@ -1,11 +1,11 @@
 # %% [markdown]
-# # Coupling 2: a spherical shell with sticky air (uw3 Stokes + uwsp on the sphere)
+# # Coupling 2: a spherical shell with sticky air (uw3 Stokes + quagmire3 on the sphere)
 #
 # Here the buoyancy of rock and air comes from the SP surface written onto the
 # Stokes mesh (a level set); particles still record rock, air and sediment.
 #
 # The same coupling as Ex1, on a planet: a buoyant body in the mantle of a
-# spherical shell lifts the surface above it; uwsp, running on a separate,
+# spherical shell lifts the surface above it; quagmire3, running on a separate,
 # finer spherical surface mesh (`SphericalManifold`), erodes the continents
 # into the sea (sea level is the base level) and deposits sediment; particle
 # materials in the Stokes model follow the new surface.
@@ -27,8 +27,8 @@ import matplotlib.pyplot as plt
 
 import underworld3 as uw
 
-sys.path.insert(0, "../..")          # the CouplingQuagmire folder that holds uwsp/
-from uwsp import Quagmire, ErosionDepositionPrecipitation
+sys.path.insert(0, "../../src")   # the folder that holds quagmire3/
+from quagmire3 import Quagmire, ErosionDepositionPrecipitation
 from underworld3.coupling.surface import SurfaceCoupler, StickyAir, LevelSet
 from underworld3.coupling.surface.backends.uwsp import UwspSurface
 
@@ -83,7 +83,7 @@ stokes.add_natural_bc(1.0e4 * Gamma.dot(v.sym) * Gamma, "Lower")
 stokes.tolerance = 1.0e-4
 
 # %% [markdown]
-# ## Surface-process model: uwsp on a sphere of radius R0
+# ## Surface-process model: quagmire3 on a sphere of radius R0
 #
 # Sea level (h = 0) is the base level: nodes below it are sinks, where the
 # rivers drop what they carry. A smooth "continent" plus a little roughness.

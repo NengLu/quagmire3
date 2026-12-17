@@ -1,13 +1,13 @@
 # Coupling uw3 tectonics with surface processes
 
-The coupling now lives in underworld3 (`underworld3.coupling.surface`), and these examples run uwsp
-through it. `uwsp.coupling`, where it started, keeps its old names as deprecated aliases of underworld3's.
+The coupling now lives in underworld3 (`underworld3.coupling.surface`), and these examples run quagmire3
+through it. `quagmire3.coupling`, where it started, keeps its old names as deprecated aliases of underworld3's.
 
 | File | What it shows |
 |---|---|
-| `Ex1-Box-StickyAir-Coupling.py` / `.ipynb` | 3-D box. Stokes with a crust under sticky air and a buoyant body at depth, coupled every step with uwsp: stream-power erosion, Yuan et al. deposition and hillslope diffusion on a 2-D mesh about 3× finer. Figures go to `output_coupling_ex1/`. |
-| `Ex2-Sphere-StickyAir-Coupling.py` / `.ipynb` | The same on a planet: a spherical shell with sticky air, and uwsp on a `SphericalManifold` with sea level as the base level. The buoyancy of rock and air comes from the SP surface written onto the Stokes mesh (the `LevelSet` feedback), because sparse particles in a thin sticky-air layer drive spurious convection at this resolution. Particles still record rock, air and sediment. Figures go to `output_coupling_ex2/`. |
-| `../../tests/test_coupling.py` | Tests A–H (below), run through the `uwsp.coupling` aliases. |
+| `Ex1-Box-StickyAir-Coupling.py` / `.ipynb` | 3-D box. Stokes with a crust under sticky air and a buoyant body at depth, coupled every step with quagmire3: stream-power erosion, Yuan et al. deposition and hillslope diffusion on a 2-D mesh about 3× finer. Figures go to `output_coupling_ex1/`. |
+| `Ex2-Sphere-StickyAir-Coupling.py` / `.ipynb` | The same on a planet: a spherical shell with sticky air, and quagmire3 on a `SphericalManifold` with sea level as the base level. The buoyancy of rock and air comes from the SP surface written onto the Stokes mesh (the `LevelSet` feedback), because sparse particles in a thin sticky-air layer drive spurious convection at this resolution. Particles still record rock, air and sediment. Figures go to `output_coupling_ex2/`. |
+| `../../tests/test_coupling.py` | Tests A–H (below), run through the `quagmire3.coupling` aliases. |
 
 Run the examples with `mpiexec -n 4 python Ex1-Box-StickyAir-Coupling.py`. Optional environment variables:
 
@@ -30,7 +30,7 @@ for step in range(n_steps):
     coupler.step(dt)          # collective: call it on every rank after every Stokes step
 ```
 
-- **`UwspSurface`** wraps `uwsp.Quagmire` and its erosion model.
+- **`UwspSurface`** wraps `quagmire3.Quagmire` and its erosion model.
   - `move(v_h, U, dt)`: semi-Lagrangian advection, with departure points at the mid-point of the trajectory (along great circles on the sphere); then `h += U dt`.
   - `erode(dt)`: erosion, deposition and diffusion with adaptive sub-steps; the budget has `eroded`, `deposited`, `filled` and `volume_change`.
   - `fill_pits`: `"routing"` (default) fills pits only on the surface the rivers see, so mass is conserved; `"surface"` fills lakes instantly and reports the volume as `filled`; `False` does not fill.
@@ -43,7 +43,7 @@ for step in range(n_steps):
 
 The old names, and what they are in underworld3:
 
-| `uwsp.coupling` | `underworld3.coupling.surface` |
+| `quagmire3.coupling` | `underworld3.coupling.surface` |
 |---|---|
 | `TectonicSurfaceCoupler(..., feedback="sticky_air", swarm=, material=, air_index=, sediment_index=)` | `SurfaceCoupler(..., feedback=StickyAir(swarm, material, air_index, sediment_index))` |
 | `TectonicSurfaceCoupler(..., feedback="ale", bottom=)` | `SurfaceCoupler(..., feedback=ALE(bottom))` |
@@ -76,9 +76,9 @@ Conventions:
 | G interval convergence | Error against a run coupled every step falls as the interval shrinks (8 → 4 → 2 steps) |
 | H external codes | goSPL is underworld3's backend; Badlands is not supported yet; the old names warn |
 
-All 22 coupling tests pass in serial, and 19 on 2 ranks, where pytest skips the three D tests (they start their own MPI runs on 1, 2 and 4 ranks). The other uwsp tests still pass (61).
+All 22 coupling tests pass in serial, and 19 on 2 ranks, where pytest skips the three D tests (they start their own MPI runs on 1, 2 and 4 ranks). The other quagmire3 tests still pass (61).
 
-## Changes to uwsp that the parallel tests required
+## Changes to quagmire3 that the parallel tests required
 
 - **Flow routing.** `Quagmire._build_down_neighbour_arrays` breaks ties between equal heights with a coordinate key, not the local node order. Flats and filled lakes then route the same way on any number of ranks.
 - **Pit filling.** `Quagmire.low_points_swamp_fill` numbers catchments by the coordinates of their pits, not by their global dof index, so filled lakes no longer depend on the partition. `UwspSurface` uses swamp fill only: `low_points_local_patch_fill` smooths with a k-nearest-node cloud that is cut at partition seams.
@@ -91,7 +91,7 @@ All 22 coupling tests pass in serial, and 19 on 2 ranks, where pytest skips the 
     - a finer SP mesh;
     - higher-order or monotone interpolation;
     - moving SP nodes with occasional remapping (not done yet).
-- **Stream-power scheme.** uwsp's explicit stream-power update uses the nodal slope, so it keeps cutting closed depressions. With the default routing fill, the rivers run over the filled surface and lakes fill only by deposition. A purely fluvial uplift run still does not settle to a clean E = U steady state: lakes without inflowing sediment persist. So test B uses diffusion, and an implicit stream-power solver (Braun & Willett 2013) would be the fix.
+- **Stream-power scheme.** quagmire3's explicit stream-power update uses the nodal slope, so it keeps cutting closed depressions. With the default routing fill, the rivers run over the filled surface and lakes fill only by deposition. A purely fluvial uplift run still does not settle to a clean E = U steady state: lakes without inflowing sediment persist. So test B uses diffusion, and an implicit stream-power solver (Braun & Willett 2013) would be the fix.
 - **Flat surfaces.** On flat, filled surfaces, heights that tie to round-off can route differently on different numbers of ranks (agreement 1e-3 rather than round-off).
 - **ALE with Stokes.** ALE feedback moves the mesh with `mesh.deform`. A free-surface Stokes run also needs a stabilisation term (FSSA), which these examples do not use; they use sticky air. ALE is covered by the tests with prescribed velocities.
 - **Net flux of a coarse Stokes solution.** `zero_net_flux` corrects only the velocity the SP surface receives. The particles still move with the uncorrected flow. In Ex2 at test resolution, the particle surface therefore sinks a little relative to the SP surface each step, and about 900 air particles per step become "sediment". The cure is a finer Stokes mesh (or a free-surface/ALE run).

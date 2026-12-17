@@ -15,7 +15,7 @@ import underworld3 as uw  # noqa: E402
 from coupling_cases import run_parallel_case  # noqa: E402
 
 if __name__ == "__main__":
-    warnings.simplefilter("ignore", DeprecationWarning)     # uwsp.coupling's aliases
+    warnings.simplefilter("ignore", DeprecationWarning)     # quagmire3.coupling's aliases
     case, out = sys.argv[1], sys.argv[2]
     coords, h, counts = run_parallel_case(case)
     if uw.mpi.rank == 0:

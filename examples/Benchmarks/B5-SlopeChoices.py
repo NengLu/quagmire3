@@ -1,9 +1,9 @@
 # %% [markdown]
 # # Benchmark 5: which slope, which receivers?
 #
-# uwsp has two independent choices that enter every stream-power model.
+# quagmire3 has two independent choices that enter every stream-power model.
 #
-# | choice | original Quagmire | alternative (now the uwsp default) |
+# | choice | original Quagmire | alternative (now the quagmire3 default) |
 # |---|---|---|
 # | receivers of each node | `neighbour_rule="height"`: the lowest neighbours | `neighbour_rule="slope"`: the steepest (drop / distance) |
 # | slope $S$ in $E = K Q^m S^n$ | `slope="nodal"`: `sp.slope`, the P1 gradient averaged at the node | `slope="downstream"`: `sp.downstream_slope()`, the drop to the receivers / distance |
@@ -33,8 +33,8 @@ import matplotlib.pyplot as plt
 
 import underworld3 as uw
 from benchmark_utils import (hex_points, disc_points, make_surface, gather, order_of_convergence,
-                             print_table, fig_dir)     # also puts uwsp on the path
-from uwsp import ErosionDepositionPrecipitation
+                             print_table, fig_dir)     # also puts quagmire3 on the path
+from quagmire3 import ErosionDepositionPrecipitation
 from mpi4py import MPI
 
 out = fig_dir()

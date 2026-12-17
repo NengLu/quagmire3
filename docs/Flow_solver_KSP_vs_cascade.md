@@ -1,12 +1,12 @@
-# Flow accumulation in uwsp: the KSP solver against Quagmire's cascade, and why the network rebuild was slow
+# Flow accumulation in quagmire3: the KSP solver against Quagmire's cascade, and why the network rebuild was slow
 
-*CouplingQuagmire / uwsp, 2026-11-24; calculation sections expanded 2026-11-25; rebuild changes of §3.4 implemented and measured 2026-11-29 (§3.5).*
+*CouplingQuagmire / quagmire3, 2026-11-24; calculation sections expanded 2026-11-25; rebuild changes of §3.4 implemented and measured 2026-11-29 (§3.5).*
 
 **Sources.**
 
-- `uwsp/surfaceprocessing.py` (`cumulative_flow`, `_cumulative_flow_ksp`, `_cumulative_flow_verbose`, `_rebuild_flow_routing`).
+- `src/quagmire3/flow.py`, formerly `surfaceprocessing.py` (`cumulative_flow`, `_cumulative_flow_ksp`, `_cumulative_flow_verbose`, `_rebuild_flow_routing`).
 - Benchmarks B6 (`examples/Benchmarks/B6-FlowSolver.py`), B7 (`B7-RebuildCost.py`) and NM1 (`examples/Benchmarks_NM/`).
-- `uwsp/_flowpc.py`: the exact block solve in flow order (hybrid IDA, §2.2).
+- `src/quagmire3/flow.py`: the exact block solve in flow order (hybrid IDA, §2.2).
 - `docs/figures/make_flow_solver_figures.py`, which makes every figure and timing in this note (serial, 2-core machine).
 - Background: `docs/IDA_vs_Quagmire.md`.
 
@@ -24,7 +24,7 @@ Every landscape model needs, at every node, the total of some quantity collected
 | water discharge | rainfall $P_i A_i$ | discharge $Q_i$ (m³/yr) |
 | sediment flux | eroded volume $E_i A_i$ | sediment flux $Q_{s,i}$ (m³/yr) |
 
-The rule is the same for all of them: **what a node passes on = what it receives from upstream + what it makes itself.** uwsp does this at least once after every height change (the drainage area), and the erosion models do it more often: one `ErosionDepositionPrecipitation` step makes 8 such calls (B6). So the speed of this one operation matters.
+The rule is the same for all of them: **what a node passes on = what it receives from upstream + what it makes itself.** quagmire3 does this at least once after every height change (the drainage area), and the erosion models do it more often: one `ErosionDepositionPrecipitation` step makes 8 such calls (B6). So the speed of this one operation matters.
 
 ### 1.2 Who sends water where: receivers and weights
 
@@ -128,7 +128,7 @@ and each term has a direct meaning: $\mathbf D^n\mathbf v$ is the water that arr
 | row 5 | $a_5 = v_5 + a_3 + a_4$ | 5 |
 | row 6 | $a_6 = v_6 + a_5$ | 6 |
 
-That is FastScape's O(n) algorithm: one sweep from the top of the stack to the bottom. A mesh's own numbering is not a flow order, so in uwsp $\mathbf I - \mathbf D$ has entries on both sides of the diagonal (Fig. 2, left). uwsp does not sort the nodes; it hands the matrix to an iterative solver instead.
+That is FastScape's O(n) algorithm: one sweep from the top of the stack to the bottom. A mesh's own numbering is not a flow order, so in quagmire3 $\mathbf I - \mathbf D$ has entries on both sides of the diagonal (Fig. 2, left). quagmire3 does not sort the nodes; it hands the matrix to an iterative solver instead.
 
 ---
 
@@ -184,11 +184,11 @@ $$
 \mathbf a^{(k)} = \sum_{n=0}^{k-1}\mathbf D^n\mathbf v ,
 $$
 
-which is exactly the cascade's running total. **The cascade is unpreconditioned Richardson iteration.** In uwsp the two take 221 and 220 iterations and agree to $10^{-16}$ (B6).
+which is exactly the cascade's running total. **The cascade is unpreconditioned Richardson iteration.** In quagmire3 the two take 221 and 220 iterations and agree to $10^{-16}$ (B6).
 
 This also says how to make it faster: use a better $\mathbf M$. The next simplest, Jacobi ($\mathbf M = \mathrm{diag}(\mathbf A)$), changes nothing here, because the diagonal of $\mathbf I - \mathbf D$ is all ones: $\mathbf M = \mathbf I$ again (Fig. 3).
 
-### 2.2 The preconditioned KSP solve (`flow_solver="ksp"`, the uwsp default)
+### 2.2 The preconditioned KSP solve (`flow_solver="ksp"`, the quagmire3 default)
 
 **Idea.** Keep Richardson, but choose $\mathbf M$ so that one correction moves the water **across a whole rank's part of the mesh at once**, instead of one hop:
 
@@ -200,7 +200,7 @@ $$
 - **Block-Jacobi** (`PCBJACOBI`): $\mathbf M$ keeps only the couplings *inside* each MPI rank $p$, the diagonal block $(\mathbf I - \mathbf D)_{pp}$, and drops the edges that cross from one rank to another. Each rank can then apply $\mathbf M^{-1}$ alone, with no communication.
 - **ILU(0)** (PETSc's default sub-preconditioner): each block is solved with an incomplete LU factorisation, $\mathbf L\mathbf U \approx (\mathbf I - \mathbf D)_{pp}$, that keeps the sparsity pattern of the matrix. Applying it is one forward and one backward substitution over the rank's nodes.
 - The outer loop is PETSc `KSPRICHARDSON`; GMRES works as well (§2.4) but needs more memory and inner products.
-- **Exact block solve** (`flow_pc="topological"`, since 2026-11-29 the default on one rank). Instead of ILU(0), each rank solves its block *exactly* by sweeping its nodes in flow order: the "stack" of §1.5, built per rank by Kahn's algorithm in *levels* (level 0: nodes with no donors on the rank; level $\ell$: nodes whose donors are all in earlier levels). One `numpy.add.at` per level adds each level's flux to its receivers. This is the local half of hybrid IDA (§2.7), in `uwsp/_flowpc.py`, plugged into PETSc as a Python preconditioner. In serial the KSP then converges in **one iteration** for any number of receivers.
+- **Exact block solve** (`flow_pc="topological"`, since 2026-11-29 the default on one rank). Instead of ILU(0), each rank solves its block *exactly* by sweeping its nodes in flow order: the "stack" of §1.5, built per rank by Kahn's algorithm in *levels* (level 0: nodes with no donors on the rank; level $\ell$: nodes whose donors are all in earlier levels). One `numpy.add.at` per level adds each level's flux to its receivers. This is the local half of hybrid IDA (§2.7), in `src/quagmire3/flow.py`, plugged into PETSc as a Python preconditioner. In serial the KSP then converges in **one iteration** for any number of receivers.
 
 #### Worked example: two ranks
 
@@ -247,7 +247,7 @@ Gaussian elimination adds row 1 to row 2 to remove the $-1$ at (2, 1), and that 
 
 Each dropped fill entry is a link "two hops away" that the preconditioner does not see; the outer Richardson iteration supplies it. So in practice:
 
-- **one receiver** on uwsp's meshes (numbered roughly in rings): little fill, **1 iteration** on the cone, 15 on the B6 dome;
+- **one receiver** on quagmire3's meshes (numbered roughly in rings): little fill, **1 iteration** on the cone, 15 on the B6 dome;
 - **three receivers:** water splits and rejoins, much more fill is dropped, **39–51 iterations**;
 - in both cases far fewer than the cascade's $L$ = 200–400, and the count grows only slowly with resolution.
 
@@ -265,12 +265,12 @@ $$
 - $\mathbf M$ = exact block solves: $\mathbf I - \mathbf M^{-1}\mathbf A$ is non-zero only on edges cut by the partition, so the error vanishes after (cuts crossed) + 1.
 - $\mathbf M$ = ILU(0) blocks: in between; the error also lives on the dropped fill entries.
 
-#### How uwsp runs it
+#### How quagmire3 runs it
 
-| Step | What uwsp does | Where |
+| Step | What quagmire3 does | Where |
 |---|---|---|
 | Build $\mathbf A = \mathbf I - \mathbf D$ | $\mathbf I - \mathbf D^T$ is assembled from CSR with the network (row $i$: 1 and $-w_{ik}$ at node $i$'s receivers); $\mathbf A$ is its transpose, made on first use. When the receivers have not changed, both are updated in place. | `_assemble_network`, `_flow_operator` |
-| PC setup | block Jacobi. `flow_pc="auto"` (default): the exact block solve in flow order on one rank (its levels are rebuilt only when the receivers change); ILU(0) of each local block on several ranks (§2.5). `"topological"` / `"ilu"` force one. | `_flow_solver` (prefix `uwsp_flow_`), `_flow_levels`, `uwsp/_flowpc.py` |
+| PC setup | block Jacobi. `flow_pc="auto"` (default): the exact block solve in flow order on one rank (its levels are rebuilt only when the receivers change); ILU(0) of each local block on several ranks (§2.5). `"topological"` / `"ilu"` force one. | `_flow_solver` (prefix `quagmire3_flow_`), `_flow_levels`, `src/quagmire3/flow.py` |
 | Initial guess | **warm start**: the previous solution of the same quantity (`warm_start` key). After a small height change most receivers are unchanged, so the old answer is already nearly right and the first residual is small. All ranks must agree to use it, so the decision is allreduced. | `_cumulative_flow_ksp` |
 | Stop | $\lVert\mathbf v - \mathbf A\mathbf a\rVert_2 \le 10^{-12}\lVert\mathbf v\rVert_2$ (unpreconditioned norm, so the test measures the real mass-balance error) | `setTolerances(rtol=1e-12)` |
 | Safety | zero right-hand side → return 0; no convergence → fall back to the cascade (`flow_stats["fallbacks"]`) | `cumulative_flow` |
@@ -320,7 +320,7 @@ How to read it:
 - **Restarted GMRES without a preconditioner.** It stalls (§2.3).
 - **Preconditioned solves.** They converge in a handful of iterations.
 
-### 2.5 Benchmark B6: cascade vs KSP in uwsp
+### 2.5 Benchmark B6: cascade vs KSP in quagmire3
 
 **Drainage area, cold start** (B1.2 dome; rerun 2026-11-29 with both block solves, 1 rank).
 
@@ -359,7 +359,7 @@ The warm start saves iterations: between steps most receivers do not change, so 
 
 ### 2.6 Side-by-side summary
 
-| | Cascade (Quagmire) | KSP (uwsp default) |
+| | Cascade (Quagmire) | KSP (quagmire3 default) |
 |---|---|---|
 | Equation | $\sum_n\mathbf D^n\mathbf v$ | $(\mathbf I-\mathbf D)\mathbf a = \mathbf v$ |
 | Algorithm | repeated mat-vec (unpreconditioned Richardson) | Richardson + block Jacobi (exact flow-order block solve on 1 rank, ILU(0) on several), warm start |
@@ -373,20 +373,20 @@ The warm start saves iterations: between steps most receivers do not change, so 
 | Same result | reference | to $10^{-11}$ or better |
 | Analogues | Quagmire | IDA (Richardson et al. 2014), goSPL (FGMRES + bjacobi, warm start) |
 
-**goSPL for comparison** (NM6, `examples/Benchmarks_NM/`). goSPL solves the same equation the same way (FGMRES + block-Jacobi, warm start). On a 2.6k-node mesh its flow KSP is only 5 % of the run, while its priority-flood depression filling is 59 %. In both codes the accumulation solve is cheap; the expensive part is what surrounds it: sink routing in goSPL, the network rebuild in uwsp (§3).
+**goSPL for comparison** (NM6, `examples/Benchmarks_NM/`). goSPL solves the same equation the same way (FGMRES + block-Jacobi, warm start). On a 2.6k-node mesh its flow KSP is only 5 % of the run, while its priority-flood depression filling is 59 %. In both codes the accumulation solve is cheap; the expensive part is what surrounds it: sink routing in goSPL, the network rebuild in quagmire3 (§3).
 
-### 2.7 How the uwsp KSP solver differs from IDA
+### 2.7 How the quagmire3 KSP solver differs from IDA
 
-**Same equation, same idea.** IDA (Richardson, Hill & Perron 2014) and uwsp both solve $(\mathbf I - \mathbf D)\,\mathbf a = \mathbf v$ (IDA writes $\mathbf W = \mathbf D^T$) with PETSc Krylov iterations, and both rely on a preconditioner to bring the iteration count down from $L$ to a handful. Until 2026-11-29 uwsp's solver was **IDA's plain version with a cheaper preconditioner** (ILU(0) in mesh order). On one rank it now has the local half of **hybrid IDA**: an exact block solve in flow order (`flow_pc="topological"`, §2.2).
+**Same equation, same idea.** IDA (Richardson, Hill & Perron 2014) and quagmire3 both solve $(\mathbf I - \mathbf D)\,\mathbf a = \mathbf v$ (IDA writes $\mathbf W = \mathbf D^T$) with PETSc Krylov iterations, and both rely on a preconditioner to bring the iteration count down from $L$ to a handful. Until 2026-11-29 quagmire3's solver was **IDA's plain version with a cheaper preconditioner** (ILU(0) in mesh order). On one rank it now has the local half of **hybrid IDA**: an exact block solve in flow order (`flow_pc="topological"`, §2.2).
 
-| | IDA (Richardson, Hill & Perron 2014) | uwsp `flow_solver="ksp"` |
+| | IDA (Richardson, Hill & Perron 2014) | quagmire3 `flow_solver="ksp"` |
 |---|---|---|
-| **Local solve on each rank** | Hybrid IDA walks each partition's rivers in flow order (upstream first): the exact local answer in one O(n) pass | 1 rank: the same exact sweep, vectorised by levels (`uwsp/_flowpc.py`). Several ranks: block Jacobi with ILU(0) in **mesh order** (approximate: it drops fill entries) |
+| **Local solve on each rank** | Hybrid IDA walks each partition's rivers in flow order (upstream first): the exact local answer in one O(n) pass | 1 rank: the same exact sweep, vectorised by levels (`src/quagmire3/flow.py`). Several ranks: block Jacobi with ILU(0) in **mesh order** (approximate: it drops fill entries) |
 | **What is iterated** | Only a small reduced system for the nodes fed by water crossing partition boundaries, then one more local sweep | The full system for every node, by Richardson iteration |
 | **Iterations** | Set only by how many partition boundaries the rivers cross; 1 in serial | 1 in serial; in parallel, boundary crossings (+ ILU(0)'s dropped entries): 7–20 with one receiver, 30–75 with three on 2 ranks |
 | **Flow routing** | Single-flow (D8) rasters in the paper | Unstructured triangle or sphere meshes, 1–N receivers with MFD weights |
 | **Use case** | Hydrology on a fixed DEM: a single solve per DEM; a warm start is suggested for landscape models | Landscape evolution coupled to underworld3: the network is rebuilt after every height change, and each quantity has its own warm start |
-| **Implementation** | Dedicated code with an explicit graph traversal | A standard PETSc KSP and preconditioner on uwsp's $\mathbf D$; changeable through `uwsp_flow_` options; falls back to the cascade if it fails |
+| **Implementation** | Dedicated code with an explicit graph traversal | A standard PETSc KSP and preconditioner on quagmire3's $\mathbf D$; changeable through `quagmire3_flow_` options; falls back to the cascade if it fails |
 
 **What was done, and what is left.** Each rank's nodes are put in flow order (Kahn's algorithm by levels) and its block is solved by one sweep: IDA's local half (§3.4). In serial this takes the KSP to one iteration (B6: 15 → 1 with one receiver, 39 → 1 with three, at 126k nodes; 2–6× faster). In parallel it does not help: on 2 ranks rivers that run along a partition cut cross it again and again, so the exact block solve needs as many iterations as ILU(0) (B7: 8 and ~40), and each of its iterations is a numpy sweep, slower than PETSc's compiled ILU(0). `flow_pc="auto"` therefore uses it on one rank only. What IDA has beyond that is the *reduced system* over the boundary nodes, which avoids repeating full sweeps; it is not implemented. The flow order would also allow an implicit stream-power step (§3.4).
 
@@ -394,7 +394,7 @@ The warm start saves iterations: between steps most receivers do not change, so 
 
 ---
 
-## 3. Why the network rebuild was slow in uwsp, and what changed
+## 3. Why the network rebuild was slow in quagmire3, and what changed
 
 Every change of the topography (`set_topography`, `deform_topography`, `_set_height`, each half of a mid-point erosion step, each diffusion step, each pit-filling pass) runs `_rebuild_flow_routing`. Sections 3.1–3.3 describe the rebuild as it was until 2026-11-24; §3.4 lists the changes, now implemented, and §3.5 measures them. The former rebuild:
 
@@ -421,14 +421,14 @@ write upstream_area, slope (and topography, mask) back into uw3 MeshVariables
 | Other (halo syncs, graph values, low/outflow points) | 10 ms (8 %) | 30 ms (8 %) | 34 ms (7 %) |
 | **Total per height change** | **118 ms** | **387 ms** | **506 ms** |
 
-What fastscapelib and Landlab spend on routing + accumulation at the same size (remeasured 2026-11-29 on the machine of §3.5, next to uwsp before and after §3.4):
+What fastscapelib and Landlab spend on routing + accumulation at the same size (remeasured 2026-11-29 on the machine of §3.5, next to quagmire3 before and after §3.4):
 
 | Code, ~126k nodes | Route + accumulate per height change |
 |---|---|
-| uwsp, N = 1, former rebuild | 330 ms (390 ms on the machine of 2026-11-24) |
-| uwsp, N = 3, former rebuild | 458 ms (470–510 ms) |
-| uwsp, N = 1, rebuild after §3.4 (+ reading `upstream_area`, `slope`) | 65–83 ms (90–109 ms) |
-| uwsp, N = 3, rebuild after §3.4 (+ reading `upstream_area`, `slope`) | 116–128 ms (111–152 ms) |
+| quagmire3, N = 1, former rebuild | 330 ms (390 ms on the machine of 2026-11-24) |
+| quagmire3, N = 3, former rebuild | 458 ms (470–510 ms) |
+| quagmire3, N = 1, rebuild after §3.4 (+ reading `upstream_area`, `slope`) | 65–83 ms (90–109 ms) |
+| quagmire3, N = 3, rebuild after §3.4 (+ reading `upstream_area`, `slope`) | 116–128 ms (111–152 ms) |
 | fastscapelib `TriMesh`, single flow | 17 ms |
 | fastscapelib `TriMesh`, single flow + MST sink resolver | 16 ms |
 | fastscapelib `TriMesh`, multiple flow ($S^1$) | 47 ms |
@@ -437,12 +437,12 @@ What fastscapelib and Landlab spend on routing + accumulation at the same size (
 
 ![Fig. 4](figures/rebuild_breakdown.png)
 
-*Fig. 4. One network rebuild in uwsp after the changes of §3.4 (stages profiled, `upstream_area` and `slope` read after each change), against route + accumulate in fastscapelib (on the uwsp triangles) and Landlab (355 × 355 raster), all at ~126k nodes, serial. Regenerated 2026-11-29 by `docs/figures/make_flow_solver_figures.py`.*
+*Fig. 4. One network rebuild in quagmire3 after the changes of §3.4 (stages profiled, `upstream_area` and `slope` read after each change), against route + accumulate in fastscapelib (on the quagmire3 triangles) and Landlab (355 × 355 raster), all at ~126k nodes, serial. Regenerated 2026-11-29 by `docs/figures/make_flow_solver_figures.py`.*
 
 ### 3.2 The reasons, stage by stage (former code)
 
 1. **Writing results into underworld3 MeshVariables (≈ 40–50 %).**
-   - uwsp keeps its graph on a cloned PETSc DM with its own P1 section, and copies every result back into uw3 MeshVariables (`topography`, `upstream_area`, `slope`, and `mask` with a sea level) by a coordinate-matched permutation.
+   - quagmire3 keeps its graph on a cloned PETSc DM with its own P1 section, and copies every result back into uw3 MeshVariables (`topography`, `upstream_area`, `slope`, and `mask` with a sea level) by a coordinate-matched permutation.
    - Each assignment goes through uw3's array callback: `__setitem__` → `_flush_canonical_to_petsc` → `pack_raw_data_to_petsc`. That costs about 63 ms per scalar field of 126k nodes, three times per rebuild.
    - The cost is in the uw3 data layer, not in the flow algorithm. fastscapelib and Landlab write into plain NumPy arrays.
 2. **Sorting the neighbours in NumPy (≈ 20 %).**
@@ -461,7 +461,7 @@ What fastscapelib and Landlab spend on routing + accumulation at the same size (
 
 ### 3.3 How fastscapelib and Landlab do the same job
 
-| Step | uwsp | fastscapelib (FastScape) | Landlab |
+| Step | quagmire3 | fastscapelib (FastScape) | Landlab |
 |---|---|---|---|
 | Neighbours, distances | from the DMPlex once; distances recomputed every rebuild (now cached) | precomputed per grid (`neighbors_indices`, `neighbors_distances`) | grid links, precomputed lengths |
 | Receivers | NumPy `lexsort` over all neighbours, N steepest/lowest (now N `argmax` passes) | C++ loop: steepest (single) or all downslope (multi, $S^p$) | Cython/NumPy over links: steepest (D8/D4), MFD over links |
@@ -472,21 +472,21 @@ What fastscapelib and Landlab spend on routing + accumulation at the same size (
 | Parallelism | **MPI, distributed** (graph on a 1-cell-overlap DM) | serial (shared memory) | serial |
 | Extra work per change | writes to uw3 fields, slope field, halo syncs (now: `topography` and a changed `mask` only; the rest on access) | none | field updates (NumPy) |
 
-**In short.** FastScape and Landlab solve the same equation by putting the nodes in flow order and sweeping once. That is exactly the triangular solve of Fig. 2 (right), with no matrix and no Python in the loop. uwsp keeps a distributed matrix formulation because the mesh is distributed over MPI and must couple with underworld3. Upstream sweeps do not parallelise well across ranks: Wallis et al.; IDA §2.4. The price is paid in matrix assembly, in Python-level sorting, and above all in the copies into uw3 fields.
+**In short.** FastScape and Landlab solve the same equation by putting the nodes in flow order and sweeping once. That is exactly the triangular solve of Fig. 2 (right), with no matrix and no Python in the loop. quagmire3 keeps a distributed matrix formulation because the mesh is distributed over MPI and must couple with underworld3. Upstream sweeps do not parallelise well across ranks: Wallis et al.; IDA §2.4. The price is paid in matrix assembly, in Python-level sorting, and above all in the copies into uw3 fields.
 
 ### 3.4 What makes the rebuild cheaper (implemented 2026-11-29)
 
 | Change | Expected (126k nodes, N = 1) | Done in | Measured (126k nodes, serial) |
 |---|---|---|---|
-| Write MeshVariables straight into the PETSc local vector, bypassing the array callback; skip unchanged fields; `upstream_area` written on access | −150 to −190 ms | `_write_variable` (direct write, cached sub-DM), `upstream_area` / `slope` properties, `refresh_fields()`; `mask` written only when it changes; `_graph_values` of uwsp's own fields served from cached graph arrays | writes 150–160 ms → 2 ms |
+| Write MeshVariables straight into the PETSc local vector, bypassing the array callback; skip unchanged fields; `upstream_area` written on access | −150 to −190 ms | `_write_variable` (direct write, cached sub-DM), `upstream_area` / `slope` properties, `refresh_fields()`; `mask` written only when it changes; `_graph_values` of quagmire3's own fields served from cached graph arrays | writes 150–160 ms → 2 ms |
 | Cache neighbour distances; `argmax` instead of `lexsort` | −60 to −80 ms | `_build_node_graph` (`_nb_distance`, `_nb_tie`), `_build_down_neighbour_arrays` (N vectorised passes; receivers identical, ties included) | receivers 69 → 22 ms (N = 1), 79 → 43 ms (N = 3) |
 | Keep the CSR pattern and update values in place; build $\mathbf I-\mathbf D$ the same way | −10 to −20 ms (more for N = 3) | `_assemble_network`: one CSR assembly of $\mathbf D^T$ and of $\mathbf I-\mathbf D^T$, one transpose; values in place when the receivers are unchanged | matrices 20 → 15 ms (N = 1), 79 → 30 ms (N = 3) |
-| Order each rank's nodes topologically so the block solve is exact: "hybrid IDA" | KSP 1–2 iterations + cut crossings | `uwsp/_flowpc.py`, `flow_pc="topological"` (default on 1 rank) | KSP 15–39 → 1 iteration on the B6 dome; drainage area 78 → 34 ms (N = 3) |
+| Order each rank's nodes topologically so the block solve is exact: "hybrid IDA" | KSP 1–2 iterations + cut crossings | `src/quagmire3/flow.py`, `flow_pc="topological"` (default on 1 rank) | KSP 15–39 → 1 iteration on the B6 dome; drainage area 78 → 34 ms (N = 3) |
 | Compute the nodal slope only when a model asks for it | −25 ms | `slope` property; `ErosionDeposition(slope="downstream")`, the default, never asks | −20 ms per rebuild when unused |
 
-Every network is the same as before: the receivers equal a full sort and the downhill matrix equals the former per-receiver assembly, node by node and entry by entry, on 1–4 ranks (B7a, `tests/test_uwsp_rebuild.py`). Drainage areas agree to $10^{-13}$.
+Every network is the same as before: the receivers equal a full sort and the downhill matrix equals the former per-receiver assembly, node by node and entry by entry, on 1–4 ranks (B7a, `tests/test_rebuild.py`). Drainage areas agree to $10^{-13}$.
 
-**One thing changes for users.** `sp.upstream_area` and `sp.slope` are now properties that write the MeshVariable when they are read. Expressions built from them and uwsp's own models see the current values; code that reads the variables through `mesh.vars` (a checkpoint of every variable, say) should call `sp.refresh_fields()` first.
+**One thing changes for users.** `sp.upstream_area` and `sp.slope` are now properties that write the MeshVariable when they are read. Expressions built from them and quagmire3's own models see the current values; code that reads the variables through `mesh.vars` (a checkpoint of every variable, say) should call `sp.refresh_fields()` first.
 
 ### 3.5 Result
 
@@ -519,7 +519,7 @@ Every network is the same as before: the receivers equal a full sort and the dow
 
 **In a run.** The 100 kyr dome erosion of B6c (31,731 nodes, 55 mid-point steps, 440 flow solves) took 22.8 s before and 3.1 s now on one rank (7×): besides the rebuild, every rate evaluation used to read `mask` and the drainage area back from the MeshVariables, and now takes them from cached graph arrays.
 
-**Against fastscapelib.** On this machine fastscapelib routes and accumulates the same 126k-node triangles in 17 ms (single flow) and 47 ms (multiple flow), §3.1. uwsp now takes 65–83 ms and 116–128 ms, 2.5–4× more, while staying distributed over MPI and writing underworld3 fields; before it was 10–20×.
+**Against fastscapelib.** On this machine fastscapelib routes and accumulates the same 126k-node triangles in 17 ms (single flow) and 47 ms (multiple flow), §3.1. quagmire3 now takes 65–83 ms and 116–128 ms, 2.5–4× more, while staying distributed over MPI and writing underworld3 fields; before it was 10–20×.
 
 **What is left.** The receivers (vectorised argmax over a padded neighbour table) and the numpy level sweep are now the largest stages; both are per-node numpy work that a compiled kernel would cut further. In parallel the accumulation iterations are set by how often rivers cross partition cuts, which only IDA's reduced boundary system or a flow-aware partition would reduce.
 

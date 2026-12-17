@@ -12,9 +12,9 @@ import sympy
 
 import underworld3 as uw
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from uwsp import Quagmire, ErosionDepositionPrecipitation  # noqa: E402
-from uwsp.coupling import UwspSurface, TectonicSurfaceCoupler  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
+from quagmire3 import Quagmire, ErosionDepositionPrecipitation  # noqa: E402
+from quagmire3.coupling import UwspSurface, TectonicSurfaceCoupler  # noqa: E402
 
 BOX = (2.0, 1.0)          # SP domain in a box (x, y)
 TOP = 0.5                 # flat top of the tectonic box (z)
@@ -26,7 +26,7 @@ def gaussian_bump(x, y, x0=0.6, y0=0.5, width=0.15, amplitude=0.1, base=TOP):
 
 def box_surface(cell=0.04, topography=None, erodibility=0.0, G=0.0, diffusivity=0.0,
                 fill_pits=False, max_substep=None):
-    """A uwsp surface in the box [0, 2] x [0, 1] (absolute heights)."""
+    """A quagmire3 surface in the box [0, 2] x [0, 1] (absolute heights)."""
     mesh = uw.meshing.UnstructuredSimplexBox(minCoords=(0.0, 0.0), maxCoords=BOX, cellSize=cell,
                                              regular=False)
     sp = Quagmire(mesh, downhill_neighbours=2)
@@ -42,7 +42,7 @@ def box_surface(cell=0.04, topography=None, erodibility=0.0, G=0.0, diffusivity=
 
 def sphere_surface(radius=1.0, cell=0.12, topography=None, erodibility=0.0, G=0.0,
                    base_level=None, fill_pits=False, max_substep=None):
-    """A uwsp surface on a sphere (heights above ``radius``)."""
+    """A quagmire3 surface on a sphere (heights above ``radius``)."""
     mesh = uw.meshing.SphericalManifold(radius=radius, cellSize=cell)
     sp = Quagmire(mesh, downhill_neighbours=2, base_level=base_level)
     x, y, z = mesh.X

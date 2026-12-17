@@ -1,12 +1,12 @@
-# Slope-based rules in uwsp: analysis of the benchmarks
+# Slope-based rules in quagmire3: analysis of the benchmarks
 
-*CouplingQuagmire / uwsp, 2026-11-16. Evidence: `examples/Benchmarks/` B1, B1.2, B3, B4 and B5. All numbers come from those scripts.*
+*CouplingQuagmire / quagmire3, 2026-11-16. Evidence: `examples/Benchmarks/` B1, B1.2, B3, B4 and B5. All numbers come from those scripts.*
 
 ## The two choices
 
-Every stream-power model in uwsp makes two independent discrete choices.
+Every stream-power model in quagmire3 makes two independent discrete choices.
 
-| Choice | Original Quagmire | Slope-type rule (uwsp default since 2026-11-16) |
+| Choice | Original Quagmire | Slope-type rule (quagmire3 default since 2026-11-16) |
 |---|---|---|
 | Receivers of each node | `neighbour_rule="height"`: the $N$ **lowest** neighbours | `neighbour_rule="slope"`: the $N$ **steepest** neighbours, by drop / edge length |
 | Slope $S$ in $E = K Q^m S^n$ | `slope="nodal"`: `sp.slope`, the P1 gradient averaged over the cells around the node (centred) | `slope="downstream"`: `sp.downstream_slope()`, the drop to the steepest receiver / edge length (upwind) |

@@ -1,4 +1,4 @@
-"""Tests of the uw3 tectonics <-> surface-process coupling (uwsp.coupling).
+"""Tests of the uw3 tectonics <-> surface-process coupling (quagmire3.coupling).
 
 Plan tests (see examples/Coupling/README.md):
 
@@ -28,7 +28,7 @@ Plan tests (see examples/Coupling/README.md):
   falls as the coupling interval shrinks;
 * H  goSPL / Badlands: goSPL is underworld3's backend, Badlands not supported yet.
 
-``uwsp.coupling`` now forwards to ``underworld3.coupling.surface``: these tests run
+``quagmire3.coupling`` now forwards to ``underworld3.coupling.surface``: these tests run
 through its deprecated aliases, so they also check that the aliases keep the old results.
 """
 
@@ -45,10 +45,10 @@ import underworld3 as uw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(HERE, ".."))
+sys.path.insert(0, os.path.join(HERE, "..", "src"))
 
 import coupling_cases as cases  # noqa: E402
-from uwsp.coupling import (SurfaceInterpolator, TectonicSurfaceCoupler, GoSPLSurface,  # noqa: E402
+from quagmire3.coupling import (SurfaceInterpolator, TectonicSurfaceCoupler, GoSPLSurface,  # noqa: E402
                            BadlandsSurface, available_surface_models)
 
 pytestmark = [pytest.mark.level_2, pytest.mark.filterwarnings("ignore::DeprecationWarning")]
@@ -391,8 +391,8 @@ def test_G_coupling_interval_convergence():
 
 def test_H_external_codes():
     status = available_surface_models()
-    assert set(status) == {"uwsp", "goSPL", "Badlands"}
-    assert status["uwsp"][0] and not status["Badlands"][0]
+    assert set(status) == {"quagmire3", "goSPL", "Badlands"}
+    assert status["quagmire3"][0] and not status["Badlands"][0]
     assert GoSPLSurface.available() == status["goSPL"]
     with pytest.raises(NotImplementedError, match="Badlands"):
         BadlandsSurface()

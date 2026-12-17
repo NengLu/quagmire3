@@ -1,4 +1,4 @@
-"""Helpers for the cross-model benchmarks (uwsp vs fastscapelib / Landlab / analytic).
+"""Helpers for the cross-model benchmarks (quagmire3 vs fastscapelib / Landlab / analytic).
 
 Serial only: the reference codes run on one process, and the comparisons map
 nodes one-to-one.
@@ -29,8 +29,8 @@ def raster_points(nx, ny, dx):
     return X.ravel(), Y.ravel()
 
 
-def uwsp_on_points(x, y, outflow, height, **kw):
-    """A uwsp surface on the given points; returns (sp, order) where ``order[k]`` is the graph node of point k."""
+def quagmire3_on_points(x, y, outflow, height, **kw):
+    """A quagmire3 surface on the given points; returns (sp, order) where ``order[k]`` is the graph node of point k."""
     sp = make_surface(x, y, outflow, height, **kw)
     c = np.asarray(sp.coords)
     from scipy.spatial import cKDTree
@@ -40,7 +40,7 @@ def uwsp_on_points(x, y, outflow, height, **kw):
 
 
 def fs_trimesh_like(sp):
-    """A fastscapelib TriMesh on exactly the triangles of a uwsp surface (graph node order)."""
+    """A fastscapelib TriMesh on exactly the triangles of a quagmire3 surface (graph node order)."""
     status = np.where(np.asarray(sp.bmask), CORE, FIXED).astype(np.uint8)
     return fs.TriMesh(np.ascontiguousarray(np.asarray(sp.coords)[:, :2], dtype=float),
                       np.ascontiguousarray(np.asarray(sp.simplices), dtype=np.uint64),
@@ -54,7 +54,7 @@ def core_mask(grid):
 
 
 def fill_pits(sp, passes=50):
-    """Swamp-fill closed depressions (uwsp has no in-routing sink resolver); returns the number of passes."""
+    """Swamp-fill closed depressions (quagmire3 has no in-routing sink resolver); returns the number of passes."""
     for k in range(passes):
         if sp.identify_global_low_points(ref_height=-1.0e300) == 0:
             return k

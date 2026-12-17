@@ -1,5 +1,5 @@
 # %% [markdown]
-# # NM4: escarpment retreat — uwsp against fastscapelib on the same mesh
+# # NM4: escarpment retreat — quagmire3 against fastscapelib on the same mesh
 #
 # A practical FastScape-style experiment: a passive-margin escarpment.
 #
@@ -19,7 +19,7 @@
 #
 # - **fastscapelib:** implicit (Braun & Willett 2013), Δt = 20 kyr; on `TriMesh`,
 #   with `SingleFlowRouter` and `MSTSinkResolver`.
-# - **uwsp:** explicit mid-point steps with the upwind (downstream) slope,
+# - **quagmire3:** explicit mid-point steps with the upwind (downstream) slope,
 #   Δt = ½ `estimate_dt()`.
 #
 # **Measures.**
@@ -38,8 +38,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from nm_utils import fs, raster_points, uwsp_on_points, fs_trimesh_like, fill_pits, Timer, print_table, FIG_DIR
-from uwsp import ErosionDepositionPrecipitation
+from nm_utils import fs, raster_points, quagmire3_on_points, fs_trimesh_like, fill_pits, Timer, print_table, FIG_DIR
+from quagmire3 import ErosionDepositionPrecipitation
 
 LX, LY, DX = 100.0e3, 50.0e3, 1.0e3
 K, M, N = 5.0e-6, 0.4, 1.0
@@ -49,7 +49,7 @@ x, y = raster_points(nx, ny, DX)
 coast = x < 1.0
 h0 = np.where(coast, 0.0, 1000.0 + np.random.default_rng(7).random(x.size))
 
-sp, order = uwsp_on_points(x, y, coast, lambda xx, yy: np.zeros_like(xx), downhill_neighbours=1,
+sp, order = quagmire3_on_points(x, y, coast, lambda xx, yy: np.zeros_like(xx), downhill_neighbours=1,
                            neighbour_rule="slope")
 h0_graph = np.zeros(sp.npoints)
 h0_graph[order] = h0
@@ -103,7 +103,7 @@ fs_hist, fs_snaps, fs_time, fs_steps = run_fastscape()
 fs_hist_fine, fs_snaps_fine, fs_time_fine, fs_steps_fine = run_fastscape(dt=2.0e3)
 
 # %% [markdown]
-# ## uwsp (explicit)
+# ## quagmire3 (explicit)
 
 # %%
 sp._set_height(h0_graph)
@@ -114,7 +114,7 @@ with timer:
         while t < target - 1e-6:
             dt = min(0.5 * ed.estimate_dt(), target - t)
             ed.solve(timestep=dt)
-            fill_pits(sp)                   # uwsp's erosion models do not route across pits
+            fill_pits(sp)                   # quagmire3's erosion models do not route across pits
             t += dt
             h = sp._graph_values(sp.topography)
             uw_hist.append((t, escarpment_position(h), eroded_volume(h)))
@@ -129,14 +129,14 @@ rows = []
 for label, hist, snaps, wall, steps in (("fastscapelib, dt = 20 kyr", fs_hist, fs_snaps, fs_time, fs_steps),
                                         ("fastscapelib, dt = 2 kyr", fs_hist_fine, fs_snaps_fine, fs_time_fine,
                                          fs_steps_fine),
-                                        ("uwsp (explicit)", uw_hist, uw_snaps, timer.total, len(uw_hist))):
+                                        ("quagmire3 (explicit)", uw_hist, uw_snaps, timer.total, len(uw_hist))):
     cells = [f"{np.interp(T, hist[:, 0], hist[:, 1]) / 1e3:.1f}" for T in SNAPSHOTS]
     vol = [f"{np.interp(T, hist[:, 0], hist[:, 2]) / 1e12:.3f}" for T in SNAPSHOTS]
     rows.append((label, steps, f"{wall:.1f}", *cells, *vol))
 print_table(("run", "steps", "wall (s)", *(f"escarpment x at {T / 1e6:.0f} Myr (km)" for T in SNAPSHOTS),
              *(f"eroded at {T / 1e6:.0f} Myr (1e12 m3)" for T in SNAPSHOTS)), rows)
 diff = {T: float(np.sqrt(np.mean((uw_snaps[T] - fs_snaps_fine[T]) ** 2))) for T in SNAPSHOTS}
-print("RMS |h_uwsp - h_fastscapelib(2 kyr)| (m):", {f"{T / 1e6:.0f} Myr": f"{v:.1f}" for T, v in diff.items()})
+print("RMS |h_quagmire3 - h_fastscapelib(2 kyr)| (m):", {f"{T / 1e6:.0f} Myr": f"{v:.1f}" for T, v in diff.items()})
 
 # %% [markdown]
 # **Same answer.** The escarpment retreats at the same rate in both codes:
@@ -144,7 +144,7 @@ print("RMS |h_uwsp - h_fastscapelib(2 kyr)| (m):", {f"{T / 1e6:.0f} Myr": f"{v:.
 # | | 2 Myr | 5 Myr | 10 Myr |
 # |---|---|---|---|
 # | escarpment position, fastscapelib (2 kyr steps) | 8.7 km | 44.9 km | 98.3 km |
-# | escarpment position, uwsp | 8.8 km | 46.3 km | 99.1 km |
+# | escarpment position, quagmire3 | 8.8 km | 46.3 km | 99.1 km |
 #
 # The eroded volumes agree to 1–4 %. The implicit 20 kyr steps of fastscapelib give
 # almost the same result as 2 kyr steps: for $n = 1$ the implicit scheme is accurate
@@ -153,24 +153,24 @@ print("RMS |h_uwsp - h_fastscapelib(2 kyr)| (m):", {f"{T / 1e6:.0f} Myr": f"{v:.
 # **The maps.** These differ in detail (RMS height difference 75–165 m). The
 # networks branch differently from the same noise; mean quantities agree.
 #
-# **Depressions matter.** A first version of this test let uwsp erode the noisy
+# **Depressions matter.** A first version of this test let quagmire3 erode the noisy
 # plateau without filling its pits. Water then stopped in thousands of 1 m
 # depressions, and the escarpment retreated only half as far by 2 Myr (39.6 km
 # against fastscapelib's 79 km, at a larger K). fastscapelib's `MSTSinkResolver`
-# routes water across depressions inside every step; uwsp's erosion models do not.
+# routes water across depressions inside every step; quagmire3's erosion models do not.
 # Here the initial surface is swamp-filled and any new pit is filled after each
-# uwsp step (`nm_utils.fill_pits`).
+# quagmire3 step (`nm_utils.fill_pits`).
 #
 # **Cost.**
 #
 # | | steps | wall time |
 # |---|---|---|
 # | fastscapelib, implicit 20 kyr steps | 500 | 0.5 s |
-# | uwsp, explicit steps | 394 | 35 s (311 s before the faster rebuild of 2026-11-29) |
+# | quagmire3, explicit steps | 394 | 35 s (311 s before the faster rebuild of 2026-11-29) |
 #
-# uwsp's time goes on network rebuilds and on the pit-filling passes. A sink
+# quagmire3's time goes on network rebuilds and on the pit-filling passes. A sink
 # resolver inside the routing, and an implicit incision step, are the two features
-# uwsp lacks here.
+# quagmire3 lacks here.
 
 # %% [markdown]
 # ## Figure
@@ -178,7 +178,7 @@ print("RMS |h_uwsp - h_fastscapelib(2 kyr)| (m):", {f"{T / 1e6:.0f} Myr": f"{v:.
 # %%
 fig, axes = plt.subplots(2, 3, figsize=(16, 6.2))
 for col, T in enumerate(SNAPSHOTS):
-    for row, (label, snaps) in enumerate((("fastscapelib (2 kyr)", fs_snaps_fine), ("uwsp", uw_snaps))):
+    for row, (label, snaps) in enumerate((("fastscapelib (2 kyr)", fs_snaps_fine), ("quagmire3", uw_snaps))):
         ax = axes[row, col]
         im = ax.tripcolor(c[:, 0] / 1e3, c[:, 1] / 1e3, sp.simplices, snaps[T], cmap="terrain", vmin=0, vmax=1000,
                           shading="gouraud")
@@ -190,7 +190,7 @@ plt.close(fig)
 
 fig, axes = plt.subplots(1, 2, figsize=(12, 4.2))
 for label, hist, style in (("fastscapelib, dt = 20 kyr", fs_hist, "--"), ("fastscapelib, dt = 2 kyr", fs_hist_fine, "-"),
-                           ("uwsp (explicit)", uw_hist, ":")):
+                           ("quagmire3 (explicit)", uw_hist, ":")):
     axes[0].plot(hist[:, 0] / 1e6, hist[:, 1] / 1e3, style, lw=2, label=label)
     axes[1].plot(hist[:, 0] / 1e6, hist[:, 2] / 1e12, style, lw=2, label=label)
 axes[0].set_xlabel("time (Myr)")

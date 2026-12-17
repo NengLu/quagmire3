@@ -1,7 +1,7 @@
 # %% [markdown]
 # # Benchmark 1.2: one, two or three downhill neighbours
 #
-# Quagmire/uwsp can share each node's water between its $N$ lowest (or steepest)
+# Quagmire/quagmire3 can share each node's water between its $N$ lowest (or steepest)
 # neighbours, weighted by $S_k^{1/2}$ (`downhill_neighbours = N`). $N = 1$ is
 # single-flow-direction routing (SFD, D8-like); $N > 1$ is multiple-flow-direction
 # routing (MFD). This benchmark compares $N = 1, 2, 3$ in three ways.
@@ -45,8 +45,8 @@ from matplotlib.colors import LinearSegmentedColormap, LogNorm
 
 import underworld3 as uw
 from benchmark_utils import (disc_points, make_surface, gather, drainage_fraction, raster_rgb,
-                             order_of_convergence, print_table, fig_dir)     # also puts uwsp on the path
-from uwsp import ErosionDepositionPrecipitation
+                             order_of_convergence, print_table, fig_dir)     # also puts quagmire3 on the path
+from quagmire3 import ErosionDepositionPrecipitation
 from mpi4py import MPI
 
 out = fig_dir()
@@ -255,7 +255,7 @@ print_table(("N", "steps", "eroded volume (m3)", "sediment to sinks (m3)", "budg
 # the incision is less concentrated: maximum 445 m with two receivers, 547 m with
 # three.
 #
-# **Total erosion.** With the steepest-receiver bed slope (the uwsp default), the
+# **Total erosion.** With the steepest-receiver bed slope (the quagmire3 default), the
 # total eroded volume is 4–7 % *larger* with MFD, because more of the landscape
 # carries enough discharge to erode.
 #

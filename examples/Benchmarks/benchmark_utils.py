@@ -1,4 +1,4 @@
-"""Helpers shared by the uwsp benchmarks: point sets, surfaces, gathered fields, error norms.
+"""Helpers shared by the quagmire3 benchmarks: point sets, surfaces, gathered fields, error norms.
 
 All functions are collective (call them on every rank); gathered arrays are the
 same on every rank, ordered by coordinates.
@@ -11,8 +11,8 @@ import numpy as np
 
 import underworld3 as uw
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-from uwsp import Quagmire  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src"))
+from quagmire3 import Quagmire  # noqa: E402
 
 
 FIG_DIR = "figures_benchmarks"

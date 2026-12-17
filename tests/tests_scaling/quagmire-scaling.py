@@ -1,8 +1,8 @@
 """
-Quagmire (uwsp) surface-process scaling test on a spherical manifold — Ex10 workload.
+quagmire3 surface-process scaling test on a spherical manifold — Ex10 workload.
 
 A made-up planet (the Ex10 topography) on a closed sphere with a sea level, run through the
-whole uwsp workflow: flow routing, upstream integrals, pit filling and a few landscape-
+whole quagmire3 workflow: flow routing, upstream integrals, pit filling and a few landscape-
 evolution steps. Times each part as a PETSc log stage so weak and strong scaling can be read
 per operation.
 
@@ -47,8 +47,8 @@ import underworld3 as uw
 
 uw.timing.start()
 
-sys.path.insert(0, os.environ.get("UWSP_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")))
-from uwsp import Quagmire, ErosionDeposition  # noqa: E402
+sys.path.insert(0, os.environ.get("QUAGMIRE3_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src")))
+from quagmire3 import Quagmire, ErosionDeposition  # noqa: E402
 
 # --------------------------------------------------------------------------- #
 # Parameters (CLI: -uw_name value)                                             #

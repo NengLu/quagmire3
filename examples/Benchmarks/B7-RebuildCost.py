@@ -1,7 +1,7 @@
 # %% [markdown]
 # # Benchmark 7: the cost of a network rebuild
 #
-# After every height change uwsp rebuilds the flow network: receivers, the
+# After every height change quagmire3 rebuilds the flow network: receivers, the
 # downhill matrix, the drainage area, the slope. B6 made the drainage-area solve
 # cheap, after which the rebuild itself dominated the run
 # (docs/Flow_solver_KSP_vs_cascade.md, section 3). The changes of section 3.4:
@@ -17,7 +17,7 @@
 # **This benchmark.**
 #
 # - **7a. Same network:** the receivers equal a full sort and the downhill matrix
-#   equals the former per-receiver assembly (also tested in `tests/test_uwsp_rebuild.py`).
+#   equals the former per-receiver assembly (also tested in `tests/test_rebuild.py`).
 # - **7b. Cost of one rebuild,** stage by stage (`sp.timings`), at 32k and 126k
 #   nodes, 1 and 3 receivers; with and without reading `upstream_area` and `slope`.
 # - **7c. KSP iterations** for the drainage area: ILU(0) against the topological

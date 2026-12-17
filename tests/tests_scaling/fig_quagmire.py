@@ -1,4 +1,4 @@
-"""Quagmire (uwsp) scaling — per-stage cost and efficiency.
+"""quagmire3 scaling — per-stage cost and efficiency.
 
 Reads every run under ``<campaign>/quagmire_out/*/`` written by quagmire-scaling.py
 (``run_info.json`` + ``timing.csv``) and draws, for each mesh type found:
@@ -152,7 +152,7 @@ def main():
         ax_c.set_title(f"{mesh}: flow-routing cascade "
                        f"({nodes[0]}–{nodes[-1]} nodes)")
 
-    fig.suptitle("uwsp Quagmire scaling — Ex10 planet on a spherical surface", fontsize=14)
+    fig.suptitle("quagmire3 scaling — Ex10 planet on a spherical surface", fontsize=14)
     fig.tight_layout()
     fig.savefig(args.out, dpi=120)
     print(f"\nfigure written to {args.out}")

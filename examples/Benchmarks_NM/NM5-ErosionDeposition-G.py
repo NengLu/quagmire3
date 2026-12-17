@@ -1,5 +1,5 @@
 # %% [markdown]
-# # NM5: erosion–deposition (Yuan et al. 2019 / Davy & Lague 2009) — uwsp, Landlab and the analytic law
+# # NM5: erosion–deposition (Yuan et al. 2019 / Davy & Lague 2009) — quagmire3, Landlab and the analytic law
 #
 # goSPL and FastScape (Yuan et al. 2019) add continental deposition to the stream
 # power law, with a dimensionless coefficient $G$. Landlab's `ErosionDeposition`
@@ -19,7 +19,7 @@
 #
 # **Runs.** A 50 km square, uplifted, with all edges at base level and $m = 0.5$, $n = 1$:
 #
-# - **uwsp:** `ErosionDepositionPrecipitation(G=...)`, explicit, on the triangulated raster;
+# - **quagmire3:** `ErosionDepositionPrecipitation(G=...)`, explicit, on the triangulated raster;
 # - **Landlab:** `FlowAccumulator(D8)` + `ErosionDeposition(v_s=G)`, on the raster.
 #
 # Each runs to steady state for $G$ = 0, 1 and 3 ($v_s = 10^{-6}$ stands in for 0 in
@@ -32,8 +32,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from nm_utils import raster_points, uwsp_on_points, Timer, print_table, FIG_DIR, steady_state_law, fill_pits
-from uwsp import ErosionDepositionPrecipitation
+from nm_utils import raster_points, quagmire3_on_points, Timer, print_table, FIG_DIR, steady_state_law, fill_pits
+from quagmire3 import ErosionDepositionPrecipitation
 
 L, NX = 50.0e3, 51
 DX = L / (NX - 1)
@@ -44,8 +44,8 @@ edge = (x < 1) | (y < 1) | (x > L - 1) | (y > L - 1)
 noise = np.where(edge, 0.0, np.random.default_rng(3).random(x.size))
 
 
-def run_uwsp(G, t_max=40.0e6):
-    sp, order = uwsp_on_points(x, y, edge, lambda xx, yy: np.zeros_like(xx), downhill_neighbours=1,
+def run_quagmire3(G, t_max=40.0e6):
+    sp, order = quagmire3_on_points(x, y, edge, lambda xx, yy: np.zeros_like(xx), downhill_neighbours=1,
                                neighbour_rule="slope")
     h = np.zeros(sp.npoints)
     h[order] = noise
@@ -59,7 +59,7 @@ def run_uwsp(G, t_max=40.0e6):
             h_old = sp._graph_values(sp.topography).copy()
             dt = 0.5 * ed.estimate_dt()
             ed.solve(timestep=dt)
-            fill_pits(sp)                    # no sink routing in uwsp's erosion models
+            fill_pits(sp)                    # no sink routing in quagmire3's erosion models
             t += dt
             steps += 1
             if np.max(np.abs(sp._graph_values(sp.topography) - h_old)) / dt < 1e-3 * U:
@@ -109,7 +109,7 @@ def run_landlab(G, t_max=40.0e6, dt=5.0e3):
 # %%
 res = {}
 for G in GS:
-    res[("uwsp", G)] = run_uwsp(G)
+    res[("quagmire3", G)] = run_quagmire3(G)
     res[("Landlab", G)] = run_landlab(G)
 rows = []
 for (code, G), r in res.items():
@@ -122,25 +122,25 @@ print_table(("code", "G (v_s)", "steps", "t to steady (Myr)", "wall (s)", "theta
 
 # %% [markdown]
 # **The law holds node by node in both codes.** The last column is the median of
-# $|K A^m S/((1+G)U) - 1|$ over the channel nodes. It is 1e-15 – 2e-6 in uwsp and
+# $|K A^m S/((1+G)U) - 1|$ over the channel nodes. It is 1e-15 – 2e-6 in quagmire3 and
 # 1e-6 – 6e-6 in Landlab, for every $G$. Both are exactly the steady state of
 # Yuan et al. (2019), and they confirm $G \equiv v_s$ for unit runoff:
 # FastScape/goSPL's $G$ and Landlab's Davy & Lague $v_s$ are the same parameter.
 #
-# **Relief.** It grows with $1 + G$: by 2.04 and 4.23 in uwsp, and by 2.20 and 4.06
+# **Relief.** It grows with $1 + G$: by 2.04 and 4.23 in quagmire3, and by 2.20 and 4.06
 # in Landlab. The growth is not exact because the network geometry changes with
 # $G$.
 #
-# **The fitted $k_s$ ratio.** It is exactly $1 + G$ in uwsp (2.000, 4.000). In
+# **The fitted $k_s$ ratio.** It is exactly $1 + G$ in quagmire3 (2.000, 4.000). In
 # Landlab it is not (1.58, 2.75), because the D8 slope–area cloud gives a biased
 # fitted $\theta$ (0.51–0.53 instead of 0.50); the node-by-node law above is the
 # cleaner measure.
 #
-# **Response time.** It grows with $G$ (5 → 9 → 17 Myr in uwsp; 3 → 6 → 15 Myr in
+# **Response time.** It grows with $G$ (5 → 9 → 17 Myr in quagmire3; 3 → 6 → 15 Myr in
 # Landlab). The steady erosion rate is $(1 + G)$ times the uplift, but the landscape
 # has to build $1 + G$ times more relief first.
 #
-# **Cost.** Landlab takes 13–15 s per run with 5 kyr steps on 2.6k nodes; uwsp
+# **Cost.** Landlab takes 13–15 s per run with 5 kyr steps on 2.6k nodes; quagmire3
 # takes 22–86 s (180–470 s before the faster rebuild of 2026-11-29).
 
 # %% [markdown]
@@ -150,7 +150,7 @@ print_table(("code", "G (v_s)", "steps", "t to steady (Myr)", "wall (s)", "theta
 fig, ax = plt.subplots(figsize=(6.5, 4.8))
 AA = np.logspace(np.log10(10 * DX**2), np.log10(L**2 / 4), 50)
 for (code, G), r in res.items():
-    ax.loglog(r["A"], r["S"], "." if code == "uwsp" else "x", ms=2, alpha=0.4,
+    ax.loglog(r["A"], r["S"], "." if code == "quagmire3" else "x", ms=2, alpha=0.4,
               color={0.0: "#1b9e77", 1.0: "#d95f02", 3.0: "#7570b3"}[G], label=f"{code}, G = {G:g}")
 for G in GS:
     ax.loglog(AA, (1 + G) * U / K * AA ** -M, "k-", lw=0.8)

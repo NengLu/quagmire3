@@ -1,17 +1,17 @@
 # %% [markdown]
-# # Coupling 1: a 3-D box with sticky air (uw3 Stokes + uwsp)
+# # Coupling 1: a 3-D box with sticky air (uw3 Stokes + quagmire3)
 #
-# A buoyant body under a crust pushes the surface up; uwsp erodes the rising
+# A buoyant body under a crust pushes the surface up; quagmire3 erodes the rising
 # dome and deposits the sediment around it, and the eroded / deposited material
 # is fed back to the Stokes model by changing particle materials (sticky air,
 # as in UWGeodynamics–Badlands).
 #
-# The coupling (underworld3's `SurfaceCoupler` with the `StickyAir` feedback; uwsp enters through
+# The coupling (underworld3's `SurfaceCoupler` with the `StickyAir` feedback; quagmire3 enters through
 # the `UwspSurface` wrapper), every `every` Stokes steps:
 #
 # 1. the velocity is sampled at the surface-process (SP) nodes and averaged over the interval;
 # 2. the SP surface is advected horizontally (semi-Lagrangian) and lifted by the vertical velocity;
-# 3. uwsp erodes, deposits and diffuses it (`ErosionDepositionPrecipitation` + `uw.systems.Diffusion`);
+# 3. quagmire3 erodes, deposits and diffuses it (`ErosionDepositionPrecipitation` + `uw.systems.Diffusion`);
 # 4. particles of rock above the new surface become air, air below it becomes sediment.
 #
 # The SP surface is a separate, finer 2-D mesh in (x, y): it owns the topography.
@@ -30,8 +30,8 @@ import matplotlib.pyplot as plt
 
 import underworld3 as uw
 
-sys.path.insert(0, "../..")          # the CouplingQuagmire folder that holds uwsp/
-from uwsp import Quagmire, ErosionDepositionPrecipitation
+sys.path.insert(0, "../../src")   # the folder that holds quagmire3/
+from quagmire3 import Quagmire, ErosionDepositionPrecipitation
 from underworld3.coupling.surface import SurfaceCoupler, StickyAir
 from underworld3.coupling.surface.backends.uwsp import UwspSurface
 
@@ -82,7 +82,7 @@ stokes.add_dirichlet_bc((None, None, 0.0), "Top")
 stokes.tolerance = 1.0e-4
 
 # %% [markdown]
-# ## Surface-process model: uwsp on a finer 2-D mesh
+# ## Surface-process model: quagmire3 on a finer 2-D mesh
 #
 # Elevations are absolute z. The boundary of the SP mesh is a fixed base level
 # (sediment leaves the domain there). A small partition-independent roughness
