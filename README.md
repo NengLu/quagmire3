@@ -1,8 +1,42 @@
-# Quagmire3 — Quagmire on underworld3
+# CouplingQuagmire — quagmire3: Quagmire surface processes on underworld3
 
 `quagmire3` rebuilds Quagmire's flow-routing surface (`TopoMesh` + `TriMesh` + `equation_systems`) on top of an
 underworld3 (development branch) mesh, and adds surface-process equations, coupling to uw3 tectonics and
 geomorphic analysis. The package was called `uwsp` until 2026-12-17.
+
+## Installation
+
+quagmire3 is pure Python (a `src/` layout) and installs into the Python environment of your underworld3
+build. `install.sh` does it in one step: it finds that environment, checks its underworld3 has what
+quagmire3 needs, installs quagmire3 (editable), and checks the import.
+
+```bash
+cd quagmire3
+./install.sh --uw ~/env/uw3coupling        # from anywhere: uses that underworld3 build's ./uw environment
+# or, inside `./uw shell`:
+./install.sh
+```
+
+| Option | |
+|---|---|
+| `--uw DIR` | the underworld3 folder that has the `./uw` script (or set `UW3_DIR`) |
+| `--extras plotting,dem,analysis` | also install matplotlib / cartopy / pyvista, rasterio, h5py / pandas |
+| `--test`, `--test-all` | run the quick tests (import, mesh, flow) or the whole suite afterwards |
+| `--uninstall` | remove quagmire3 (and the old `uwsp`) |
+
+Without the script, the same is one command, since `./uw` runs any other command in its environment:
+
+```bash
+cd ~/env/uw3coupling && ./uw python -m pip install --no-build-isolation --no-deps -e <path to quagmire3>
+```
+
+- **Editable install.** Python reads the package from `src/`, so changes to the code need no reinstall.
+- **`--no-deps`.** Keeps pip from replacing the environment's NumPy, PETSc or mpi4py.
+- **Requirements.** quagmire3 needs an underworld3 with `MeshTopology` and `DelaunayMesh`;
+  `quagmire3.coupling` also needs `underworld3.coupling.surface`. Both are on the branch
+  `feature/surface-coupling` of `jcgraciosa/underworld3`. `install.sh` and `import quagmire3` say so
+  when they are missing.
+- **Without installing.** The examples and tests add `src/` to `sys.path`, so they also run from a clone.
 
 The package follows the steps of a model:
 
@@ -48,7 +82,7 @@ and vis may use any of them.
 - **Overview.** `docs/quagmire3_summary.md` summarises the algorithms, benchmarks, examples and tests, with figures.
 
 ```
-Quagmire3/
+CouplingQuagmire/
 ├── src/
 │   └── quagmire3/
 │       ├── __init__.py
@@ -69,6 +103,7 @@ Quagmire3/
 │   ├── Slope_rules_analysis.md   # why steepest receivers and the downstream slope are the defaults
 │   ├── IDA_vs_Quagmire.md     # Quagmire's cascade vs IDA; the KSP flow solver
 │   └── figures/               # receiver_rules.png (+ make_receiver_figure.py)
+├── install.sh                 # installs quagmire3 into an underworld3 environment
 ├── examples/
 │   ├── Tutorial/              # UW3 versions of Quagmire's tutorials Ex2-Ex9 (+ Ex10-12, see below)
 │   ├── WorkedExamples/        # UW3 versions of Quagmire's WorkedExamples WEx1-WEx7 (see below)
@@ -78,14 +113,14 @@ Quagmire3/
 │   ├── Benchmarks_NM/         # NM1-NM7: quagmire3 vs fastscapelib / Landlab / goSPL / analytic; LEM_comparison.md
 │   └── Tutorial_analysis/     # A0-A4: quagmire3.analysis on model output: read, chi / ksn, basins, sedimentation
 ├── locallog/                  # a summary of each set of changes
-└── tests/
-    ├── test_flow_routing.py
-    ├── test_precipitation.py
-    ├── test_coupling.py       # coupling tests A-H through the aliases (+ coupling_cases.py, coupling_parallel_case.py)
-    ├── test_benchmarks.py     # fast versions of examples/Benchmarks (B1-B6)
-    ├── test_rebuild.py   # the faster network rebuild: same receivers and matrices, exact block solve, fields filled on access
-    ├── test_analysis.py        # quagmire3.analysis: steady-state ksn = U/K, chi, basins, sediment mass balance, output reading
-    ├── test_hillslope.py      # HillslopeDiffusion: same as a hand-built uw.systems.Diffusion, volume, nonlinear laws
+└── tests/                     # one file per step (pytest tests/, also mpiexec -n 2)
+    ├── test_import.py         # the package, its modules, the names at the top
+    ├── test_mesh.py           # building surfaces, writing and reloading them, mesh helpers
+    ├── test_flow.py           # drainage, upstream integrals, solvers, receivers, catchments, pits, smoothing
+    ├── test_surface_processes.py   # fluvial erosion / deposition, hillslope diffusion
+    ├── test_analysis.py       # output reading, river networks, basins, sediment budgets, figures
+    ├── test_coupling.py       # coupling tests A-H (+ coupling_cases.py, coupling_parallel_case.py)
+    ├── _helpers.py, conftest.py
     └── tests_scaling/         # parallel scaling test (timings, figure script)
 ```
 
@@ -189,22 +224,6 @@ follow a knickpoint at $\chi = K A_0^m t$, and close the sediment mass balance o
 (see `examples/Tutorial_analysis/README.md`).
 Their figures (`plot_chi_map`, `plot_ksn_map`, `plot_profiles`, `plot_basins`, `plot_hypsometry`,
 `plot_sediment_budget`, ...) are in `quagmire3.vis`.
-
-## Installation
-
-quagmire3 is pure Python, in a `src/` layout. Install it, editable, into the environment that holds your
-underworld3 build (e.g. inside `./uw shell`):
-
-```bash
-pip uninstall -y quagmire3                                   # if the old package is installed
-cd CouplingQuagmire
-python -m pip install --no-build-isolation --no-deps -e .      # extras: -e ".[plotting,dem,analysis]"
-```
-
-`--no-deps` keeps pip from replacing the environment's NumPy, PETSc or mpi4py; `-e` makes Python read the
-package from `src/`, so edits need no reinstall. quagmire3 needs an underworld3 with `mesh.topology`, and
-`quagmire3.coupling` one with `underworld3.coupling.surface`; `import quagmire3` says so when it is older.
-The examples and tests also add `src/` to `sys.path`, so they run from a clone without installing.
 
 ## Quick start
 
