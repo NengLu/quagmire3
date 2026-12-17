@@ -1,6 +1,6 @@
-# Benchmarks: uwsp algorithms against analytic solutions
+# Benchmarks: quagmire3 algorithms against analytic solutions
 
-Four benchmarks test the core algorithms of the uw3 port of Quagmire (`uwsp`). Each compares the result with a closed-form answer:
+Four benchmarks test the core algorithms of the uw3 port of Quagmire (`quagmire3`). Each compares the result with a closed-form answer:
 
 - flow routing;
 - filling closed depressions ("water fill");
@@ -227,7 +227,7 @@ The test surface is the B1.2 dome. Figures: `B6_flow_solver_np1.png`, `B6_flow_s
 
 - **7c. KSP iterations.** One rank: ILU(0) 1 / 26–40 (1 / 3 receivers), the exact block solve 1 / 1. Two ranks: both ~8 / ~40, set by the partition crossings.
 
-## Findings and changes to uwsp
+## Findings and changes to quagmire3
 
 1. **Routing rule (`neighbour_rule`, new).**
    - Quagmire sends water to the *lowest* neighbours. On an unstructured mesh, a farther, lower node can win over a closer, steeper one.

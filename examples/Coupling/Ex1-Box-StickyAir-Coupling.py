@@ -1,16 +1,17 @@
 # %% [markdown]
-# # Coupling 1: a 3-D box with sticky air (uw3 Stokes + uwsp)
+# # Coupling 1: a 3-D box with sticky air (uw3 Stokes + quagmire3)
 #
-# A buoyant body under a crust pushes the surface up; uwsp erodes the rising
+# A buoyant body under a crust pushes the surface up; quagmire3 erodes the rising
 # dome and deposits the sediment around it, and the eroded / deposited material
 # is fed back to the Stokes model by changing particle materials (sticky air,
 # as in UWGeodynamics–Badlands).
 #
-# The coupling (`uwsp.coupling.TectonicSurfaceCoupler`), every `every` Stokes steps:
+# The coupling (underworld3's `SurfaceCoupler` with the `StickyAir` feedback; quagmire3 enters through
+# the `UwspSurface` wrapper), every `every` Stokes steps:
 #
 # 1. the velocity is sampled at the surface-process (SP) nodes and averaged over the interval;
 # 2. the SP surface is advected horizontally (semi-Lagrangian) and lifted by the vertical velocity;
-# 3. uwsp erodes, deposits and diffuses it (`ErosionDepositionPrecipitation` + `uw.systems.Diffusion`);
+# 3. quagmire3 erodes, deposits and diffuses it (`ErosionDepositionPrecipitation` + `uw.systems.Diffusion`);
 # 4. particles of rock above the new surface become air, air below it becomes sediment.
 #
 # The SP surface is a separate, finer 2-D mesh in (x, y): it owns the topography.
@@ -29,9 +30,10 @@ import matplotlib.pyplot as plt
 
 import underworld3 as uw
 
-sys.path.insert(0, "../..")          # the CouplingQuagmire folder that holds uwsp/
-from uwsp import Quagmire, ErosionDepositionPrecipitation
-from uwsp.coupling import UwspSurface, TectonicSurfaceCoupler
+sys.path.insert(0, "../../src")   # the folder that holds quagmire3/
+from quagmire3 import Quagmire, ErosionDepositionPrecipitation
+from underworld3.coupling.surface import SurfaceCoupler, StickyAir
+from underworld3.coupling.surface.backends.uwsp import UwspSurface
 
 res = tuple(int(n) for n in os.environ.get("EX_RES", "16,8,10").split(","))   # Stokes elements (x, y, z)
 sp_cell = 0.03               # SP mesh size (finer than the Stokes mesh: 2 / 16 = 0.125)
@@ -80,7 +82,7 @@ stokes.add_dirichlet_bc((None, None, 0.0), "Top")
 stokes.tolerance = 1.0e-4
 
 # %% [markdown]
-# ## Surface-process model: uwsp on a finer 2-D mesh
+# ## Surface-process model: quagmire3 on a finer 2-D mesh
 #
 # Elevations are absolute z. The boundary of the SP mesh is a fixed base level
 # (sediment leaves the domain there). A small partition-independent roughness
@@ -96,11 +98,10 @@ sp.set_topography(crust_top + 0.01 * (1.0 - (sx - 1.0) ** 2 - 4.0 * (sy - 0.5) *
                   + 2.0e-3 * sympy.sin(17.0 * sx + 3.0) * sympy.cos(13.0 * sy + 1.0))
 erosion = ErosionDepositionPrecipitation(sp, precipitation=1.0, m=0.5, n=1.0, d=0.0,
                                          erodibility=erodibility, G=deposition_G, uplift=0.0)
-surface = UwspSurface(sp, erosion, diffusivity=diffusivity, geometry="box")   # fill_pits="routing"
+surface = UwspSurface(sp, erosion, kappa=diffusivity, geometry="box")   # fill_pits="routing"
 
-coupler = TectonicSurfaceCoupler(mesh, v, surface, feedback="sticky_air", every=every,
-                                 swarm=swarm, material=material, air_index=AIR, sediment_index=SEDIMENT,
-                                 sync_initial=False, zero_net_flux=True)   # see the note below
+coupler = SurfaceCoupler(mesh, v, surface, every=every, sync_initial=False, zero_net_flux=True,  # see below
+                         feedback=StickyAir(swarm, material, air_index=AIR, sediment_index=SEDIMENT))
 
 # initial materials from the SP surface: rock below it, air above
 points = np.asarray(swarm.coords)
@@ -177,7 +178,7 @@ for step in range(n_steps):
     if info.get("coupled"):
         uw.pprint(f"step {step:3d}  t = {time:8.3f}  dt = {dt:7.3f}  mean uplift removed = {info['mean_uplift_removed']:.1e}  "
                   f"max|Δh_SP| = {info['max_abs_dh']:.2e}  eroded = {info['eroded']:.3e}  "
-                  f"deposited = {info['deposited']:.3e}  pits filled = {info['filled'] + info['filled_after_move']:.3e}  "
+                  f"deposited = {info['deposited']:.3e}  pits filled = {info['filled']:.3e}  "
                   f"particles eroded / deposited = "
                   f"{info['particles_eroded']} / {info['particles_deposited']}")
 
@@ -189,12 +190,11 @@ coords, h_end = surface.gather()
 plot_surface(f"SP surface after t = {time:.1f}", "ex1_surface_final.png")
 plot_surface("Change of elevation (uplift + erosion + deposition)", "ex1_surface_change.png",
              field=h_end - h_start, cmap="RdBu_r", label="Δh")
-erosion_rate = np.asarray(sp._graph_values(erosion.erosion_rate))[surface.owned]
+erosion_rate = np.asarray(erosion.erosion_rate.array[:, 0, 0])[surface.topology.owned]
+owned = surface.node_coordinates()
 if uw.mpi.size > 1:
     erosion_rate = np.concatenate(uw.mpi.comm.allgather(erosion_rate))
-    owned = np.vstack(uw.mpi.comm.allgather(np.asarray(sp.coords)[surface.owned]))
-else:
-    owned = np.asarray(sp.coords)[surface.owned]
+    owned = np.vstack(uw.mpi.comm.allgather(owned))
 order = np.lexsort(np.round(owned, 9).T[::-1])
 plot_surface("Erosion rate (last interval)", "ex1_erosion_rate.png", field=erosion_rate[order],
              cmap="magma", label="E")
@@ -203,5 +203,5 @@ plot_section(f"Section y = 0.5 at t = {time:.1f}", "ex1_section.png")
 budget = coupler.history
 uw.pprint(f"total eroded = {sum(b['eroded'] for b in budget):.4e}, "
           f"deposited = {sum(b['deposited'] for b in budget):.4e}, "
-          f"pits filled = {sum(b['filled'] + b['filled_after_move'] for b in budget):.4e}, "
+          f"pits filled = {sum(b['filled'] for b in budget):.4e}, "
           f"SP volume change by surface processes = {sum(b['volume_change'] for b in budget):.4e}")

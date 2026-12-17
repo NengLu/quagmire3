@@ -1,11 +1,11 @@
 # %% [markdown]
-# # NM1: flow routing and accumulation — uwsp against fastscapelib on the same mesh
+# # NM1: flow routing and accumulation — quagmire3 against fastscapelib on the same mesh
 #
 # fastscapelib (Bovy, Braun et al.) is the C++ library behind FastScape. Its
 # `TriMesh` grid accepts an existing triangulation, so both codes can route
 # water on **exactly the same triangles**:
 #
-# - **uwsp:** `Quagmire(neighbour_rule="slope")`, PETSc KSP accumulation (or the cascade).
+# - **quagmire3:** `Quagmire(neighbour_rule="slope")`, PETSc KSP accumulation (or the cascade).
 # - **fastscapelib:** `SingleFlowRouter` / `MultiFlowRouter(slope_exp)`, accumulation in topological order.
 #
 # **Checks.**
@@ -17,10 +17,10 @@
 #    for:
 #    - SFD in both codes;
 #    - fastscapelib's multiple-flow router with $S^{1/2}$ and $S^1$ weights;
-#    - uwsp's MFD with 2 and 3 receivers.
+#    - quagmire3's MFD with 2 and 3 receivers.
 #
 #    The MFD schemes differ. fastscapelib sends water to *all* lower neighbours;
-#    uwsp sends it to the $N$ steepest.
+#    quagmire3 sends it to the $N$ steepest.
 # 3. **Cost.** Wall time to route and accumulate, against mesh size.
 
 # %%
@@ -75,10 +75,10 @@ print_table(("surface", "nodes", "same receiver (interior)", "max |count diff|",
 # drain only themselves.
 #
 # - fastscapelib uses a cell area for each node;
-# - uwsp uses one third of the area of every triangle at the node (barycentric, Quagmire's `ntriw`).
+# - quagmire3 uses one third of the area of every triangle at the node (barycentric, Quagmire's `ntriw`).
 #
 # Both total the domain area. Boundary nodes differ by design: in fastscapelib a
-# fixed-value node ends the flow, while in uwsp (as in Quagmire) outflow nodes
+# fixed-value node ends the flow, while in quagmire3 (as in Quagmire) outflow nodes
 # keep routing along the boundary to a sink.
 
 # %% [markdown]
@@ -115,7 +115,7 @@ ks = {}
 for dx in sizes:
     x, y = disc_points(1.0, dx, jitter=0.5)
     out = np.hypot(x, y) > 1 - 1e-9
-    for label, N in (("uwsp SFD", 1), ("uwsp MFD, 2 receivers", 2), ("uwsp MFD, 3 receivers", 3)):
+    for label, N in (("quagmire3 SFD", 1), ("quagmire3 MFD, 2 receivers", 2), ("quagmire3 MFD, 3 receivers", 3)):
         sp = make_surface(x, y, out, surfaces["cone"], downhill_neighbours=N, neighbour_rule="slope")
         ks.setdefault(label, []).append(cumulative_flux_distance(contour_flux(sp, dist, theta, -rho, bins), exact))
     mesh = fs_trimesh_like(sp)
@@ -136,10 +136,10 @@ print_table(("routing (cone, contour r = 0.6)", *(f"KS dx={d}" for d in sizes)),
 # %% [markdown]
 # **SFD.** The two codes give identical KS distances, because the routing is identical.
 #
-# **MFD.** fastscapelib routes to all lower neighbours and uwsp to the 2 or 3
+# **MFD.** fastscapelib routes to all lower neighbours and quagmire3 to the 2 or 3
 # steepest. Both are much closer to the exact divergent flow than SFD.
 #
-# - At dx = 0.0125, uwsp with 3 receivers (0.010) and fastscapelib's all-neighbour
+# - At dx = 0.0125, quagmire3 with 3 receivers (0.010) and fastscapelib's all-neighbour
 #   routing (0.012–0.013) are about equally good.
 # - fastscapelib is better on coarse meshes, because it uses all the downhill
 #   directions.
@@ -157,7 +157,7 @@ for dx in (0.04, 0.02, 0.01, 0.005):
     t_rebuild, t_acc, t_fs = Timer(), Timer(), Timer()
     for _ in range(3):
         with t_rebuild:
-            sp._set_height(elev)                      # rebuild the uwsp network (routing + matrices + area)
+            sp._set_height(elev)                      # rebuild the quagmire3 network (routing + matrices + area)
         with t_acc:
             sp.cumulative_flow(np.asarray(sp.area), warm_start=None)
     mesh = fs_trimesh_like(sp)
@@ -169,11 +169,11 @@ for dx in (0.04, 0.02, 0.01, 0.005):
     cost[dx] = (sp.npoints, t_rebuild.total / 3, t_acc.total / 3, t_fs.total / 3)
     cost_rows.append((sp.npoints, f"{1e3 * t_rebuild.total / 3:.1f}", f"{1e3 * t_acc.total / 3:.2f}",
                       f"{1e3 * t_fs.total / 3:.2f}"))
-print_table(("nodes", "uwsp rebuild (ms)", "uwsp accumulate, KSP (ms)", "fastscapelib route + accumulate (ms)"),
+print_table(("nodes", "quagmire3 rebuild (ms)", "quagmire3 accumulate, KSP (ms)", "fastscapelib route + accumulate (ms)"),
             cost_rows)
 
 # %% [markdown]
-# **Accumulation.** uwsp's PETSc solve of $(\mathbf I - \mathbf D)\mathbf a = \mathbf v$
+# **Accumulation.** quagmire3's PETSc solve of $(\mathbf I - \mathbf D)\mathbf a = \mathbf v$
 # (B6) takes about as long as fastscapelib's routing plus its single O(n)
 # traversal in compiled code, and less on large meshes.
 #
@@ -184,7 +184,7 @@ print_table(("nodes", "uwsp rebuild (ms)", "uwsp accumulate, KSP (ms)", "fastsca
 # assembly, writes into underworld3 variables, the slope); see
 # docs/Flow_solver_KSP_vs_cascade.md §3 and examples/Benchmarks/B7.
 #
-# **What uwsp buys with that cost.**
+# **What quagmire3 buys with that cost.**
 #
 # - MPI-distributed meshes;
 # - underworld3 fields and solvers;
@@ -199,15 +199,15 @@ print_table(("nodes", "uwsp rebuild (ms)", "uwsp accumulate, KSP (ms)", "fastsca
 fig, axes = plt.subplots(1, 2, figsize=(12, 4.5))
 ax = axes[0]
 for label, e in ks.items():
-    ax.loglog(sizes, e, "o-" if label.startswith("uwsp") else "s--", label=label)
+    ax.loglog(sizes, e, "o-" if label.startswith("quagmire3") else "s--", label=label)
 ax.set_xlabel("mesh size dx")
 ax.set_ylabel("KS distance of the contour flux (cone)")
 ax.set_title("NM1. Routing accuracy, same triangles in both codes")
 ax.legend(fontsize=7)
 ax = axes[1]
 n = [cost[d][0] for d in cost]
-ax.loglog(n, [1e3 * cost[d][1] for d in cost], "o-", label="uwsp rebuild of the network")
-ax.loglog(n, [1e3 * cost[d][2] for d in cost], "s-", label="uwsp accumulation (KSP)")
+ax.loglog(n, [1e3 * cost[d][1] for d in cost], "o-", label="quagmire3 rebuild of the network")
+ax.loglog(n, [1e3 * cost[d][2] for d in cost], "s-", label="quagmire3 accumulation (KSP)")
 ax.loglog(n, [1e3 * cost[d][3] for d in cost], "^-", label="fastscapelib route + accumulate")
 ax.set_xlabel("nodes")
 ax.set_ylabel("wall time (ms)")

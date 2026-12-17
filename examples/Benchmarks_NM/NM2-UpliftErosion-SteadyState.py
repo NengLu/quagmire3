@@ -1,5 +1,5 @@
 # %% [markdown]
-# # NM2: uplift against stream power to steady state — uwsp, fastscapelib and the analytic law
+# # NM2: uplift against stream power to steady state — quagmire3, fastscapelib and the analytic law
 #
 # The standard FastScape experiment (Braun & Willett 2013, Fig. 6). A square
 # block, 100 km a side, is uplifted at a uniform $U$ and eroded by the stream power law
@@ -18,8 +18,8 @@
 # | Run | Grid | Routing | Time stepping |
 # |---|---|---|---|
 # | fastscapelib, raster | 101 × 101 raster, D8 | `SingleFlowRouter` + `MSTSinkResolver` | implicit (Braun & Willett 2013), Δt = 20 kyr |
-# | fastscapelib, uwsp mesh | the uwsp triangles (`TriMesh`) | `SingleFlowRouter` + `MSTSinkResolver` | implicit, Δt = 20 kyr |
-# | uwsp | the same raster points, Delaunay triangles | steepest receiver, downstream slope, KSP accumulation | explicit mid-point steps, Δt = ½ `estimate_dt()` |
+# | fastscapelib, quagmire3 mesh | the quagmire3 triangles (`TriMesh`) | `SingleFlowRouter` + `MSTSinkResolver` | implicit, Δt = 20 kyr |
+# | quagmire3 | the same raster points, Delaunay triangles | steepest receiver, downstream slope, KSP accumulation | explicit mid-point steps, Δt = ½ `estimate_dt()` |
 #
 # **Measures.**
 #
@@ -35,9 +35,9 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from nm_utils import (fs, raster_points, uwsp_on_points, fs_trimesh_like, Timer, print_table, FIG_DIR,
+from nm_utils import (fs, raster_points, quagmire3_on_points, fs_trimesh_like, Timer, print_table, FIG_DIR,
                       steady_state_law, hypsometry, core_mask, fill_pits)
-from uwsp import ErosionDepositionPrecipitation
+from quagmire3 import ErosionDepositionPrecipitation
 
 L, NX = 100.0e3, 101
 DX = L / (NX - 1)
@@ -81,11 +81,11 @@ def run_fastscape(grid, h0, dt=DT_FS, t_max=T_MAX):
 
 
 # %% [markdown]
-# ## fastscapelib on the raster and on the uwsp mesh
+# ## fastscapelib on the raster and on the quagmire3 mesh
 
 # %%
 # one pit-free initial surface for all runs (swamp-filled noise)
-sp, order = uwsp_on_points(x, y, edge, lambda xx, yy: np.zeros_like(xx), downhill_neighbours=1,
+sp, order = quagmire3_on_points(x, y, edge, lambda xx, yy: np.zeros_like(xx), downhill_neighbours=1,
                            neighbour_rule="slope")
 noise_graph = np.zeros(sp.npoints)
 noise_graph[order] = noise
@@ -97,10 +97,10 @@ tri = fs_trimesh_like(sp)
 
 raster = fs.RasterGrid([NX, NX], [DX, DX], fs.NodeStatus.FIXED_VALUE)
 res = {"fastscapelib, raster (D8)": run_fastscape(raster, noise)}
-res["fastscapelib, uwsp mesh"] = run_fastscape(tri, noise_graph)
+res["fastscapelib, quagmire3 mesh"] = run_fastscape(tri, noise_graph)
 
 # %% [markdown]
-# ## uwsp (explicit), on the same triangles
+# ## quagmire3 (explicit), on the same triangles
 
 # %%
 sp._set_height(noise_graph)
@@ -112,17 +112,17 @@ with timer:
         h_old = sp._graph_values(sp.topography).copy()
         dt = 0.5 * ed.estimate_dt()
         ed.solve(timestep=dt)
-        filled += fill_pits(sp) > 0          # uwsp has no sink resolver in its erosion models
+        filled += fill_pits(sp) > 0          # quagmire3 has no sink resolver in its erosion models
         t += dt
         h = sp._graph_values(sp.topography)
         history.append((t, float(h.mean()), float(h.max())))
         if np.max(np.abs(h - h_old)) / dt < 1e-3 * U:
             break
 ed.update_rates()
-res["uwsp"] = {"h": sp._graph_values(sp.topography), "A": sp._graph_values(ed.discharge),
+res["quagmire3"] = {"h": sp._graph_values(sp.topography), "A": sp._graph_values(ed.discharge),
                "S": ed.slope_values(), "core": np.asarray(sp.bmask), "t": t, "steps": len(history),
                "history": np.array(history), "time": timer.total, "filled": filled}
-print(f"uwsp: steps with pits filled: {filled} of {len(history)}")
+print(f"quagmire3: steps with pits filled: {filled} of {len(history)}")
 
 # %% [markdown]
 # ## Results
@@ -141,7 +141,7 @@ print(f"analytic: k_s = {ks_exact:.1f}, theta = {theta_exact:.3f}")
 
 # %% [markdown]
 # **Initial surface.** All runs start from the same swamp-filled noise. During the
-# uwsp run any pit is swamp-filled after the step: that was needed in 42 of 3902
+# quagmire3 run any pit is swamp-filled after the step: that was needed in 42 of 3902
 # steps. fastscapelib's `MSTSinkResolver` instead routes water across depressions
 # inside every step.
 #
@@ -151,7 +151,7 @@ print(f"analytic: k_s = {ks_exact:.1f}, theta = {theta_exact:.3f}")
 #
 # **The slope–area law.** All three runs reach the analytic steady state:
 #
-# | | fastscapelib, raster D8 | fastscapelib, uwsp mesh | uwsp |
+# | | fastscapelib, raster D8 | fastscapelib, quagmire3 mesh | quagmire3 |
 # |---|---|---|---|
 # | fitted $k_s$ (exact 50.0) | 50.0 | 50.1 | 49.8 |
 # | fitted $\theta$ (exact 0.400) | 0.400 | 0.400 | 0.400 |
@@ -160,7 +160,7 @@ print(f"analytic: k_s = {ks_exact:.1f}, theta = {theta_exact:.3f}")
 # **Relief.** The codes differ in network geometry (8 directions on the raster,
 # about 6 neighbours on triangles), so the relief differs by a few percent:
 #
-# | | fastscapelib, raster D8 | fastscapelib, uwsp mesh | uwsp |
+# | | fastscapelib, raster D8 | fastscapelib, quagmire3 mesh | quagmire3 |
 # |---|---|---|---|
 # | maximum height | 1923 m | 1898 m | 1945 m |
 # | mean height | 734 m | 732 m | 740 m |
@@ -170,10 +170,10 @@ print(f"analytic: k_s = {ks_exact:.1f}, theta = {theta_exact:.3f}")
 # | | steps | wall time |
 # |---|---|---|
 # | fastscapelib, implicit 20 kyr steps | 1000 | 1.5–1.8 s |
-# | uwsp, explicit steps (about 5 kyr each) | 3902 | 158 s (1300 s before the faster rebuild of 2026-11-29) |
+# | quagmire3, explicit steps (about 5 kyr each) | 3902 | 158 s (1300 s before the faster rebuild of 2026-11-29) |
 #
-# Each uwsp step rebuilds the network twice (mid-point scheme), plus a pit check.
-# An implicit stack solve would make uwsp's step size free as well. That is the
+# Each quagmire3 step rebuilds the network twice (mid-point scheme), plus a pit check.
+# An implicit stack solve would make quagmire3's step size free as well. That is the
 # Braun & Willett algorithm, and it is the main gap NM2 exposes.
 
 # %% [markdown]

@@ -2,9 +2,9 @@
 
 UW3 versions of the notebooks in Quagmire's `jupyterbook/WorkedExamples` (dev branch). Each notebook keeps the
 original's steps, parameters and figures; stripy, gdal, lavavu and Quagmire's own meshes are replaced by
-`uwsp` on underworld3 meshes, rasterio, pyvista and cartopy.
+`quagmire3` on underworld3 meshes, rasterio, pyvista and cartopy.
 
-Run them from this folder: each notebook adds `../..` to `sys.path` to find `uwsp`, and reads its data from
+Run them from this folder: each notebook adds `../../src` to `sys.path` to find `quagmire3` (formerly `uwsp`), and reads its data from
 `../../data/` (the `CouplingQuagmire/data` folder). They write their figures and outputs here.
 
 **Requirements:** `rasterio`, `cartopy`, `pyvista`, `pyproj` (WEx4), `h5py` (WEx6), e.g.
@@ -31,15 +31,15 @@ WEx6-UsingStoredMeshes, WEx6-Preliminary-crop before WEx6-spherical-mesh-of-Aust
 
 ## What is different from the Quagmire notebooks
 
-- **Meshes from points.** `uwsp.mesh_from_points(x, y, bmask)` triangulates on rank 0 with
+- **Meshes from points.** `quagmire3.mesh_from_points(x, y, bmask)` triangulates on rank 0 with
   `scipy.spatial.Delaunay`, labels the `bmask == False` points (and the edges between them) as the `Outflow`
   boundary, and builds an underworld3 mesh, distributed in parallel; `Quagmire` routes water out through
   `Outflow` by default. `mesh_from_spherical_points` does the same on the sphere: a regional set is
   triangulated through a stereographic projection (exactly the spherical Delaunay triangulation, without the
   large triangles stripy put over the rest of the sphere), a global set by its convex hull.
 - **Node order.** The mesh does not keep the order of the input points, so data go onto it with
-  `uwsp.interpolate_points(points, values, sp.topography.coords_nd)` and come back to the raster with
-  `uwsp.to_points(sp, var, points)` (both by coordinates; `to_points` gathers across ranks).
+  `quagmire3.interpolate_points(points, values, sp.topography.coords_nd)` and come back to the raster with
+  `quagmire3.to_points(sp, var, points)` (both by coordinates; `to_points` gathers across ranks).
 - **Online data.** WEx1 and WEx5 read ETOPO1 from a THREDDS server, WEx3 the GA DEM from a WCS server, WEx5
   rainfall and runoff from TerraClimate, WEx6 meshes from Quagmire's cloud store. Here the data come from
   `data/` (the download code is kept, commented). Without the TerraClimate files WEx5 uses a zonal rainfall
@@ -48,13 +48,13 @@ WEx6-UsingStoredMeshes, WEx6-Preliminary-crop before WEx6-spherical-mesh-of-Aust
   sea; with `< 0` the whole box would be meshed.
 - **Sea level.** Where Quagmire overwrote `mesh.bmask` with `height > sea level`, the notebooks pass
   `Quagmire(..., base_level=...)`, which is re-applied after every topography change.
-- **Swamp fill.** `uwsp` no longer lifts the sea to 0 when it fills pits (see the main README), which is what
+- **Swamp fill.** `quagmire3` no longer lifts the sea to 0 when it fills pits (see the main README), which is what
   lets the WEx1b and WEx5 loops reach zero pits with a sea level below 0.
 - **Remaining pits.** WEx1, WEx3 and WEx4 end with a few pits (8, ~50, ~15 at the test resolutions) after the
   loops of the original; flat patches of the integer-metre ETOPO data are the hard cases. Add iterations if you
   need none.
 - **Largest catchments in parallel.** Ranking the outflow points with `np.argsort` only orders each rank's
-  own points; `uwsp.global_descending` ranks them over the whole mesh, so the labels 0–99 are the same in
+  own points; `quagmire3.global_descending` ranks them over the whole mesh, so the labels 0–99 are the same in
   serial and on any number of ranks.
 - **Second QuagMesh.** WEx4 switches the same `Quagmire` to one downhill neighbour (`sp.downhill_neighbours = 1`)
   for the catchments instead of building a second mesh object.
@@ -64,7 +64,7 @@ WEx6-UsingStoredMeshes, WEx6-Preliminary-crop before WEx6-spherical-mesh-of-Aust
   of the notebook (which does not run in Quagmire) is rebuilt with `ErosionDeposition`.
 - **3-D views** use pyvista (`pv.set_jupyter_backend("static")` draws pictures; use `"client"` or `"trame"`
   for interactive ones). Output goes through `write_timestep` (HDF5 + XDMF for ParaView); for surfaces in 3-D
-  `uwsp.write_surface_timestep` also fixes the XDMF cell type.
+  `quagmire3.write_surface_timestep` also fixes the XDMF cell type.
 
 ## Size and run time
 

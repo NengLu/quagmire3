@@ -1,0 +1,144 @@
+r"""Hillslope processes on a :class:`quagmire3.Quagmire` surface (``quagmire3.systems.hillslope``).
+
+Hillslope creep moves soil down the gradient of the surface,
+
+.. math::
+
+    \frac{\partial h}{\partial t} = \nabla \cdot \big(\kappa(S)\, \nabla h\big),
+    \qquad S = |\nabla h| ,
+
+solved by :class:`underworld3.systems.Diffusion` with ``sp.topography`` as its
+unknown. :class:`HillslopeDiffusion` sets up that solver with one of these laws
+for the diffusivity :math:`\kappa`:
+
+==============  ==============================================================================
+``"linear"``    :math:`\kappa = \kappa_0` (Culling 1960)
+``"nonlinear"`` :math:`\kappa = \kappa_0 / \big(1 - (S/S_c)^2\big)`, with
+                :math:`(S/S_c)^2` capped at ``max_ratio`` (Roering et al. 1999)
+``"threshold"`` :math:`\kappa = \kappa_0 + \tfrac12 \kappa_1 \big[1 + \tanh\big((S - S_c)/w\big)\big]`,
+                a smooth switch to fast transport above the critical slope
+                (examples/Tutorial Ex7a)
+==============  ==============================================================================
+
+or any sympy expression passed as ``diffusivity`` (it may use :attr:`HillslopeDiffusion.S`).
+The parameters are ``uw.expression`` objects, so they can be changed between steps
+(``hill.kappa_0.sym = 2.0``).
+
+Each :meth:`HillslopeDiffusion.solve` goes through :meth:`quagmire3.Quagmire.diffuse`,
+which first brings the solver's history up to date with any change made to the
+topography since its last solve (erosion, uplift, pit filling), then rebuilds the
+flow network.
+"""
+
+import numpy as np
+import sympy
+import underworld3 as uw
+
+__all__ = ["HillslopeDiffusion"]
+
+
+class HillslopeDiffusion:
+    r"""Hillslope creep :math:`\partial_t h = \nabla\cdot(\kappa\nabla h)` of ``sp.topography``.
+
+    Parameters
+    ----------
+    sp : quagmire3.Quagmire
+    diffusivity : float or sympy expression
+        :math:`\kappa_0` for the ``"linear"``, ``"nonlinear"`` and ``"threshold"``
+        laws; or, with ``law=None``, the whole diffusivity as an expression.
+    law : {"linear", "nonlinear", "threshold", None}
+    critical_slope : float
+        :math:`S_c` (``"nonlinear"`` and ``"threshold"``).
+    kappa_1, width : float
+        Extra diffusivity above :math:`S_c` and the width of the switch (``"threshold"``).
+    max_ratio : float
+        Cap on :math:`(S/S_c)^2` in the ``"nonlinear"`` law (keeps :math:`\kappa` finite).
+    theta : float
+        Time-stepping weight of the solver (0.5: Crank–Nicolson).
+    order : int
+        Order of the solver's time derivative.
+
+    Attributes
+    ----------
+    solver : underworld3.systems.Diffusion
+    S : sympy
+        :math:`|\nabla h|` (regularised).
+    diffusivity_fn : sympy
+        The diffusivity :math:`\kappa(S)` given to the solver.
+    kappa_0, kappa_1, critical_slope, width : underworld3 expressions
+
+    Examples
+    --------
+    >>> hill = HillslopeDiffusion(sp, diffusivity=1.0e-2)
+    >>> dt = min(transport.estimate_dt(), hill.estimate_dt())
+    >>> transport.solve(timestep=dt)
+    >>> hill.solve(timestep=dt)
+    """
+
+    _instances = {}
+
+    def __init__(self, sp, diffusivity=1.0, law="linear", critical_slope=1.0, kappa_1=1.0, width=0.05,
+                 max_ratio=0.99, theta=0.5, order=1):
+        if law not in ("linear", "nonlinear", "threshold", None):
+            raise ValueError(f"law must be 'linear', 'nonlinear', 'threshold' or None, got {law!r}")
+        self.sp = sp
+        self.law = law
+        mesh = sp.mesh
+        count = HillslopeDiffusion._instances.get(id(mesh), 0)
+        HillslopeDiffusion._instances[id(mesh)] = count + 1
+        tag = "" if count == 0 else f"_{count}"
+
+        grad_h = sp.topography.gradient()
+        self.S = sympy.sqrt(sum(g ** 2 for g in grad_h) + 1.0e-24)
+
+        self.kappa_0 = uw.expression(r"\kappa_0" + tag, diffusivity if law is not None else 0.0,
+                                     "hillslope diffusivity")
+        self.kappa_1 = uw.expression(r"\kappa_1" + tag, kappa_1, "extra diffusivity above the critical slope")
+        self.critical_slope = uw.expression(r"S_c" + tag, critical_slope, "critical hillslope gradient")
+        self.width = uw.expression(r"w_S" + tag, width, "width of the threshold switch")
+
+        # the law as a function of a plain slope symbol s, then with s = |grad h|
+        s = sympy.Symbol("s", nonnegative=True)
+        if law == "linear":
+            self._law = self.kappa_0 + 0 * s
+        elif law == "nonlinear":
+            self._law = self.kappa_0 / (1 - sympy.Min((s / self.critical_slope) ** 2, max_ratio))
+        elif law == "threshold":
+            self._law = self.kappa_0 + 0.5 * self.kappa_1 * (1 + sympy.tanh((s - self.critical_slope) / self.width))
+        else:
+            self._law = None
+        self._s = s
+        self.diffusivity_fn = diffusivity if law is None else self._law.subs(s, self.S)
+
+        self.solver = uw.systems.Diffusion(mesh, sp.topography, theta=theta, order=order)
+        self.solver.constitutive_model = uw.constitutive_models.DiffusionModel
+        self.solver.constitutive_model.Parameters.diffusivity = self.diffusivity_fn
+
+    def add_dirichlet_bc(self, value, boundary):
+        """Hold the height at ``value`` on ``boundary``; other boundaries are closed (no flux)."""
+        self.solver.add_dirichlet_bc(value, boundary)
+
+    def estimate_dt(self):
+        """The solver's stable timestep estimate (a float)."""
+        return float(np.squeeze(self.solver.estimate_dt()))
+
+    def diffusivity(self):
+        """:math:`\\kappa` at the nodes (numpy, in the row order of ``sp.topography``).
+
+        The law is evaluated with the nodal slope ``sp.slope`` (the solver itself evaluates
+        it at its quadrature points). A custom ``diffusivity`` (``law=None``) goes through
+        ``uw.function.evaluate``, which for a nonlinear function of :math:`\\nabla h` is
+        only approximate at the nodes.
+        """
+        if self._law is None:
+            return np.asarray(uw.function.evaluate(self.diffusivity_fn,
+                                                   self.sp.topography.coords)).reshape(-1)
+        params = {p: float(sympy.sympify(p.sym)) for p in
+                  (self.kappa_0, self.kappa_1, self.critical_slope, self.width)}
+        law = sympy.lambdify(self._s, self._law.subs(params), "numpy")
+        slope = np.asarray(self.sp.slope.array[:, 0, 0])
+        return np.broadcast_to(np.asarray(law(slope), dtype=float), slope.shape).copy()
+
+    def solve(self, timestep):
+        """One step of creep of ``sp.topography``, then a rebuild of the flow network."""
+        self.sp.diffuse(self.solver, timestep)

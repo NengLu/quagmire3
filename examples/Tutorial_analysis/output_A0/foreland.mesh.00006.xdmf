@@ -1,0 +1,114 @@
+<?xml version="1.0" ?>
+<!DOCTYPE Xdmf SYSTEM "Xdmf.dtd" [
+<!ENTITY MeshData "foreland.mesh.00000.h5">
+
+<!ENTITY h_Data "foreland.mesh.h.00006.h5">
+<!ENTITY E_P_Data "foreland.mesh.E_P.00006.h5">
+<!ENTITY D_P_Data "foreland.mesh.D_P.00006.h5">
+<!ENTITY PA_Data "foreland.mesh.PA.00006.h5">
+<!ENTITY Q_s_Data "foreland.mesh.Q_s.00006.h5">
+]>
+<Xdmf>
+  <Domain Name="domain">
+    <DataItem Name="cells"
+              ItemType="Uniform"
+              Format="HDF"
+              NumberType="Int" Precision="4"
+              Dimensions="6400 3">
+      &MeshData;:/viz/topology/cells
+    </DataItem>
+    <DataItem Name="vertices"
+              Format="HDF"
+              Dimensions="3321 2">
+      &MeshData;:/geometry/vertices
+    </DataItem>
+    <!-- ============================================================ -->
+      
+      <Grid Name="domain" GridType="Uniform">
+        <Topology
+           TopologyType="Triangle"
+           NumberOfElements="6400">
+          <DataItem Format="HDF" NumberType="Int"
+                    Precision="4"
+                    Dimensions="6400 3">
+            &MeshData;:/viz/topology/cells
+          </DataItem>
+        </Topology>
+        <Geometry GeometryType="XY">
+          <DataItem Format="HDF" NumberType="Float" Precision="8"
+                    Dimensions="3321 2">
+            &MeshData;:/geometry/vertices
+          </DataItem>
+        </Geometry>
+
+        <Attribute
+           Name="h"
+           Type="Scalar"
+           Center="Node">
+          <DataItem
+             DataType="Float" Precision="8"
+             Dimensions="3321"
+             Format="HDF">
+            &h_Data;:/fields/h
+          </DataItem>
+          <Information Name="Units" Value="dimensionless"/>
+        </Attribute>
+        
+        <Attribute
+           Name="E_P"
+           Type="Scalar"
+           Center="Node">
+          <DataItem
+             DataType="Float" Precision="8"
+             Dimensions="3321"
+             Format="HDF">
+            &E_P_Data;:/fields/E_P
+          </DataItem>
+          <Information Name="Units" Value="dimensionless"/>
+        </Attribute>
+        
+        <Attribute
+           Name="D_P"
+           Type="Scalar"
+           Center="Node">
+          <DataItem
+             DataType="Float" Precision="8"
+             Dimensions="3321"
+             Format="HDF">
+            &D_P_Data;:/fields/D_P
+          </DataItem>
+          <Information Name="Units" Value="dimensionless"/>
+        </Attribute>
+        
+        <Attribute
+           Name="PA"
+           Type="Scalar"
+           Center="Node">
+          <DataItem
+             DataType="Float" Precision="8"
+             Dimensions="3321"
+             Format="HDF">
+            &PA_Data;:/fields/PA
+          </DataItem>
+          <Information Name="Units" Value="dimensionless"/>
+        </Attribute>
+        
+        <Attribute
+           Name="Q_s"
+           Type="Scalar"
+           Center="Node">
+          <DataItem
+             DataType="Float" Precision="8"
+             Dimensions="3321"
+             Format="HDF">
+            &Q_s_Data;:/fields/Q_s
+          </DataItem>
+          <Information Name="Units" Value="dimensionless"/>
+        </Attribute>
+        
+    </Grid>
+    
+    
+  </Domain>
+</Xdmf>
+    

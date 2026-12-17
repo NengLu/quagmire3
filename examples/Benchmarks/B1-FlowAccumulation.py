@@ -2,7 +2,7 @@
 # # Benchmark 1: flow routing and accumulation against analytic catchment areas
 #
 # The upstream area $A$ of every node (`sp.upstream_area`, the nodal areas
-# accumulated down the flow network) underlies everything else in Quagmire / uwsp:
+# accumulated down the flow network) underlies everything else in Quagmire / quagmire3:
 # discharge, stream power, sediment flux. This benchmark checks it on three
 # surfaces whose flow lines are known exactly (Quinn et al. 1991; Tarboton 1997):
 #
@@ -31,7 +31,7 @@
 # - `downhill_neighbours` (receivers per node): 1, 2, 3.
 # - Two rules for choosing them:
 #     - `neighbour_rule="height"`: the lowest neighbours (Quagmire);
-#     - `"slope"`: the steepest, by drop / distance (steepest descent; added to uwsp with this benchmark).
+#     - `"slope"`: the steepest, by drop / distance (steepest descent; added to quagmire3 with this benchmark).
 # - Meshes:
 #     - plane: a hexagonal lattice, unique Delaunay and equal nodal areas;
 #     - cone and bowl: concentric rings;

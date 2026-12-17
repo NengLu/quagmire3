@@ -1,6 +1,6 @@
-# Benchmarks_NM — uwsp against other landscape evolution models
+# Benchmarks_NM — quagmire3 against other landscape evolution models
 
-**What this folder does.** It reproduces standard experiments from FastScape, goSPL and Landlab with uwsp, and runs the reference codes side by side where they can be installed:
+**What this folder does.** It reproduces standard experiments from FastScape, goSPL and Landlab with quagmire3, and runs the reference codes side by side where they can be installed:
 
 - **fastscapelib 0.3** (the C++/Python FastScape library);
 - **Landlab 2.11**;
@@ -10,7 +10,7 @@
 pip install fastscapelib landlab gospl ruamel.yaml   # into the uw3 environment (goSPL needs ruamel.yaml)
 cd examples/Benchmarks_NM
 python NM1-FlowRouting-vs-Fastscapelib.py   # ~3 min
-python NM2-UpliftErosion-SteadyState.py     # ~25 min (uwsp explicit run to 20 Myr)
+python NM2-UpliftErosion-SteadyState.py     # ~25 min (quagmire3 explicit run to 20 Myr)
 python NM3-HillslopeDiffusion-Uplift.py     # ~5 min
 python NM4-EscarpmentRetreat.py             # ~6 min
 python NM5-ErosionDeposition-G.py           # ~20 min
@@ -20,24 +20,24 @@ python NM7-goSPL-Sphere.py                  # ~5 min (sphere; goSPL files in NM7
 
 - **Serial only.** The reference codes run on one process, and the comparisons map nodes one to one.
 - **Outputs.** Figures go to `figures_nm/`.
-- **Helpers.** `nm_utils.py` builds uwsp and fastscapelib (`TriMesh`) on the same triangles, maps raster nodes, and fills pits.
-- **Methods comparison.** `LEM_comparison.md` compares uwsp with Badlands, goSPL, FastScape and Landlab, function by function and method by method.
+- **Helpers.** `nm_utils.py` builds quagmire3 and fastscapelib (`TriMesh`) on the same triangles, maps raster nodes, and fills pits.
+- **Methods comparison.** `LEM_comparison.md` compares quagmire3 with Badlands, goSPL, FastScape and Landlab, function by function and method by method.
 
 | Case | Reproduces | Codes | Reference |
 |---|---|---|---|
-| NM1 | flow routing and accumulation | uwsp, fastscapelib (same triangles) | each other; analytic cone (B1) |
-| NM2 | uplift vs stream power to steady state (Braun & Willett 2013, the FastScape demo) | uwsp, fastscapelib raster D8, fastscapelib on the uwsp mesh | slope–area law $S=(U/K)A^{-m}$ |
-| NM3 | uplift + linear hillslope diffusion | uwsp FE, fastscapelib ADI | analytic double sine series |
-| NM4 | escarpment retreat (passive margin) | uwsp, fastscapelib on the same mesh | each other |
-| NM5 | erosion–deposition with $G$ (Yuan et al. 2019; Davy & Lague 2009) | uwsp, Landlab `ErosionDeposition` | $S=(1+G)(U/K)A^{-m}$ |
-| NM6 | goSPL side by side: steady state, escarpment, deposition $G$ | uwsp, goSPL (same triangles), fastscapelib | slope–area law; each other; $(1+G)$ |
-| NM7 | goSPL on a sphere: two uplifted continents to steady state | uwsp, goSPL (same spherical triangles) | slope–area law; water balance; each other |
+| NM1 | flow routing and accumulation | quagmire3, fastscapelib (same triangles) | each other; analytic cone (B1) |
+| NM2 | uplift vs stream power to steady state (Braun & Willett 2013, the FastScape demo) | quagmire3, fastscapelib raster D8, fastscapelib on the quagmire3 mesh | slope–area law $S=(U/K)A^{-m}$ |
+| NM3 | uplift + linear hillslope diffusion | quagmire3 FE, fastscapelib ADI | analytic double sine series |
+| NM4 | escarpment retreat (passive margin) | quagmire3, fastscapelib on the same mesh | each other |
+| NM5 | erosion–deposition with $G$ (Yuan et al. 2019; Davy & Lague 2009) | quagmire3, Landlab `ErosionDeposition` | $S=(1+G)(U/K)A^{-m}$ |
+| NM6 | goSPL side by side: steady state, escarpment, deposition $G$ | quagmire3, goSPL (same triangles), fastscapelib | slope–area law; each other; $(1+G)$ |
+| NM7 | goSPL on a sphere: two uplifted continents to steady state | quagmire3, goSPL (same spherical triangles) | slope–area law; water balance; each other |
 
 ## NM1 — flow routing on identical triangles
 
 ![NM1](figures_nm/NM1_routing.png)
 
-**Receivers.** With single-flow routing the steepest-descent receivers of uwsp (`neighbour_rule="slope"`) and fastscapelib (`SingleFlowRouter`) are identical at every interior node of a cone and a rough cone. On the sombrero a few near-ties differ, by at most 3 upstream nodes.
+**Receivers.** With single-flow routing the steepest-descent receivers of quagmire3 (`neighbour_rule="slope"`) and fastscapelib (`SingleFlowRouter`) are identical at every interior node of a cone and a rough cone. On the sombrero a few near-ties differ, by at most 3 upstream nodes.
 
 **Drainage areas.** They differ only by each code's own node area (median < 1 %).
 
@@ -46,13 +46,13 @@ python NM7-goSPL-Sphere.py                  # ~5 min (sphere; goSPL files in NM7
 | Routing | KS distance |
 |---|---|
 | SFD, both codes | 0.019 |
-| uwsp, 3 receivers | 0.010 |
+| quagmire3, 3 receivers | 0.010 |
 | fastscapelib MFD, $S^{0.5}$ | 0.013 |
 | fastscapelib MFD, $S^1$ | 0.012 |
 
 **Cost per call:**
 
-| nodes | uwsp rebuild | uwsp accumulation (KSP) | fastscapelib route + accumulate |
+| nodes | quagmire3 rebuild | quagmire3 accumulation (KSP) | fastscapelib route + accumulate |
 |---|---|---|---|
 | 8,012 | 2.5 ms (26 ms before 2026-11-29) | 1.0 ms | 0.70 ms |
 | 126,294 | 42 ms (426 ms before) | 16 ms | 23 ms |
@@ -68,11 +68,11 @@ The rebuild got 10× cheaper on 2026-11-29 (`docs/Flow_solver_KSP_vs_cascade.md`
 | Run | $k_s$ (exact 50.0) | θ (exact 0.4) | max h | mean h | steps | wall time |
 |---|---|---|---|---|---|---|
 | fastscapelib, raster D8, implicit 20 kyr | 50.0 | 0.400 | 1923 m | 734 m | 1000 | 1.5 s |
-| fastscapelib, uwsp triangles, implicit | 50.1 | 0.400 | 1898 m | 732 m | 1000 | 1.8 s |
-| uwsp, explicit (½ estimate_dt) | 49.8 | 0.400 | 1945 m | 740 m | 3902 | 158 s (1300 s before the faster rebuild) |
+| fastscapelib, quagmire3 triangles, implicit | 50.1 | 0.400 | 1898 m | 732 m | 1000 | 1.8 s |
+| quagmire3, explicit (½ estimate_dt) | 49.8 | 0.400 | 1945 m | 740 m | 3902 | 158 s (1300 s before the faster rebuild) |
 
 - **Same steady state.** All three runs reach the analytic one, with the same hypsometry and relief within 2.5 %.
-- **Different cost.** uwsp's explicit, CFL-limited steps and network rebuilds cost about 100× the wall time of fastscapelib's implicit O(n) kernel (1000× before the faster rebuild of 2026-11-29).
+- **Different cost.** quagmire3's explicit, CFL-limited steps and network rebuilds cost about 100× the wall time of fastscapelib's implicit O(n) kernel (1000× before the faster rebuild of 2026-11-29).
 
 ## NM3 — uplift with linear hillslope diffusion
 
@@ -80,14 +80,14 @@ The rebuild got 10× cheaper on 2026-11-29 (`docs/Flow_solver_KSP_vs_cascade.md`
 
 Maximum error relative to the steady maximum height, Δt = τ/100:
 
-| nodes per side | fastscapelib ADI, t = τ/2 | fastscapelib ADI, t = 3τ | uwsp FE, t = τ/2 | uwsp FE, t = 3τ |
+| nodes per side | fastscapelib ADI, t = τ/2 | fastscapelib ADI, t = 3τ | quagmire3 FE, t = τ/2 | quagmire3 FE, t = 3τ |
 |---|---|---|---|---|
 | 26 | 3.8e-3 | 4.6e-3 | 4.7e-3 | 6.3e-3 |
 | 51 | 3.4e-3 | 3.6e-3 | 1.8e-3 | 2.2e-3 |
 | 101 | 3.4e-3 | 3.5e-3 | 1.4e-3 | 1.2e-3 |
 
 - **fastscapelib:** its error comes from the time step. It falls to 1.0e-3 with Δt = τ/400 and to 3.8e-4 with τ/1600.
-- **uwsp:** its error converges with dx.
+- **quagmire3:** its error converges with dx.
 - **Cost:** for 101² nodes and 300 steps, 0.1 s against 126 s (160 s before the faster rebuild; the FE solve is now most of it).
 
 ## NM4 — escarpment retreat
@@ -105,10 +105,10 @@ Maximum error relative to the steady maximum height, Δt = τ/100:
 |---|---|---|---|---|---|
 | escarpment, fastscapelib Δt = 20 kyr | 8.6 km | 44.9 km | 98.7 km | 500 | 0.5 s |
 | escarpment, fastscapelib Δt = 2 kyr | 8.7 km | 44.9 km | 98.3 km | 5000 | 5.1 s |
-| escarpment, uwsp | 8.8 km | 46.3 km | 99.1 km | 394 | 35 s (311 s before the faster rebuild) |
-| eroded volume (1e12 m³), fastscapelib 2 kyr / uwsp | 0.690 / 0.660 | 2.615 / 2.564 | 4.815 / 4.815 | | |
+| escarpment, quagmire3 | 8.8 km | 46.3 km | 99.1 km | 394 | 35 s (311 s before the faster rebuild) |
+| eroded volume (1e12 m³), fastscapelib 2 kyr / quagmire3 | 0.690 / 0.660 | 2.615 / 2.564 | 4.815 / 4.815 | | |
 
-**Lesson: fill the pits.** Without filling the plateau's 1 m noise pits, uwsp retreated only half as far at 2 Myr. fastscapelib routes across depressions inside every step (`MSTSinkResolver`); uwsp's erosion models do not. Here pits are swamp-filled after each uwsp step.
+**Lesson: fill the pits.** Without filling the plateau's 1 m noise pits, quagmire3 retreated only half as far at 2 Myr. fastscapelib routes across depressions inside every step (`MSTSinkResolver`); quagmire3's erosion models do not. Here pits are swamp-filled after each quagmire3 step.
 
 ## NM5 — erosion–deposition with G (FastScape/goSPL) vs v_s (Landlab)
 
@@ -116,25 +116,25 @@ Maximum error relative to the steady maximum height, Δt = τ/100:
 
 | Code | G (= v_s) | median $\lvert K A^m S/((1+G)U) - 1\rvert$ | max h / max h(G=0) | time to steady | wall time |
 |---|---|---|---|---|---|
-| uwsp | 0 / 1 / 3 | 2e-15 / 2e-7 / 2e-6 | 1 / 2.04 / 4.23 | 5.1 / 8.9 / 17.1 Myr | 22–86 s (180–470 s before) |
+| quagmire3 | 0 / 1 / 3 | 2e-15 / 2e-7 / 2e-6 | 1 / 2.04 / 4.23 | 5.1 / 8.9 / 17.1 Myr | 22–86 s (180–470 s before) |
 | Landlab | 0 / 1 / 3 | 1e-6 / 6e-6 / 5e-6 | 1 / 2.20 / 4.06 | 3.2 / 6.4 / 15.0 Myr | 21 s |
 
 - **Same law.** Both satisfy the steady state of Yuan et al. (2019) node by node, which confirms that FastScape/goSPL's $G$ and Landlab's $v_s$ are the same parameter for unit runoff.
 - **Fit scatter.** Landlab's D8 slope–area cloud has a few large-area nodes below the law (diagonal slopes), which biases a least-squares fit of $k_s$, θ.
 
-## NM6 — goSPL on the uwsp triangles
+## NM6 — goSPL on the quagmire3 triangles
 
-goSPL reads the uwsp mesh (`sp.coords`, `sp.simplices`) from an `.npz`, so all three codes work on the same nodes. goSPL is driven by a YAML file (`NM6_work/<case>.yml`): implicit SPL, FGMRES flow KSP, priority-flood depressions, and boundary edges set by `bc` (`f` fixed, `w` wall).
+goSPL reads the quagmire3 mesh (`sp.coords`, `sp.simplices`) from an `.npz`, so all three codes work on the same nodes. goSPL is driven by a YAML file (`NM6_work/<case>.yml`): implicit SPL, FGMRES flow KSP, priority-flood depressions, and boundary edges set by `bc` (`f` fixed, `w` wall).
 
 ![NM6](figures_nm/NM6_gospl.png)
 
-**6a. Steady state** (51², 100 km, $U$ = 1 mm/yr, $K$ = 2e-5, $m$ = 0.4, 20 Myr). The law is checked node by node with the steepest slope and single-flow area on the uwsp mesh.
+**6a. Steady state** (51², 100 km, $U$ = 1 mm/yr, $K$ = 2e-5, $m$ = 0.4, 20 Myr). The law is checked node by node with the steepest slope and single-flow area on the quagmire3 mesh.
 
 | Run | median $K A^m S/U$ | 10–90 % | max h | mean h | steps | wall |
 |---|---|---|---|---|---|---|
 | goSPL, 1 receiver | 1.003 | 0.993–1.055 | 1839 m | 731 m | 1000 | 7.1 s |
 | goSPL, 6 receivers | 1.001 | 0.964–1.155 | 1792 m | 722 m | 1000 | 13.8 s |
-| uwsp (explicit) | 1.000 | 1.000–1.000 | 1668 m | 684 m | 1676 | 15 s (66 s before) |
+| quagmire3 (explicit) | 1.000 | 1.000–1.000 | 1668 m | 684 m | 1676 | 15 s (66 s before) |
 
 - **Same law.** goSPL's implicit solve meets $S = (U/K)A^{-m}$ to 0.3 % in the median. The 10–90 % spread comes from small-area nodes, where goSPL's slope differs from the steepest-descent slope used to check it.
 - **Higher divides.** goSPL's relief is ~10 % higher; the difference is on the divides and hillslope nodes, not the channels.
@@ -148,7 +148,7 @@ goSPL reads the uwsp mesh (`sp.coords`, `sp.simplices`) from an `.npz`, so all t
 |---|---|---|---|---|---|
 | goSPL | 8.1 km | 44.7 km | 97.2 km | 0.677 / 2.588 / 4.758 | 7.8 s |
 | fastscapelib | 8.6 km | 44.9 km | 98.7 km | 0.678 / 2.589 / 4.805 | 0.3 s |
-| uwsp (NM4) | 8.8 km | 46.3 km | 99.1 km | 0.660 / 2.564 / 4.815 | 35 s (311 s before) |
+| quagmire3 (NM4) | 8.8 km | 46.3 km | 99.1 km | 0.660 / 2.564 / 4.815 | 35 s (311 s before) |
 
 The three codes agree on the retreat to 2 % at 10 Myr and on the eroded volume to 1–3 %.
 
@@ -157,49 +157,49 @@ The three codes agree on the retreat to 2 % at 10 Myr and on the eroded volume t
 | Run | median $K A^m S/U$, G = 0 / 1 (analytic 1 / 2) | relief / relief(G=0) | wall (G = 1) |
 |---|---|---|---|
 | goSPL | 1.003 / 1.985 (10–90 %: 1.90–2.35) | 1.65 | 36.5 s |
-| uwsp | 1.000 / 2.000 | 2.13 | 31 s (131 s before) |
+| quagmire3 | 1.000 / 2.000 | 2.13 | 31 s (131 s before) |
 
 - **Same $(1+G)$ steepening.** Both reach the Yuan et al. (2019) law; goSPL is within 1 % in the median.
-- **Lower relief gain in goSPL** (1.65 vs 2.13). The channels steepen by $1+G$ in both codes, so the difference is off the channels. goSPL caps the deposited fraction at 0.99 of the incoming flux and treats depressions with its own fill, which likely keeps its divides lower than uwsp's.
+- **Lower relief gain in goSPL** (1.65 vs 2.13). The channels steepen by $1+G$ in both codes, so the difference is off the channels. goSPL caps the deposited fraction at 0.99 of the incoming flux and treats depressions with its own fill, which likely keeps its divides lower than quagmire3's.
 - **Cost.** With $G > 0$ goSPL runs its sediment and sea-level phases every step, which makes it 5× slower than with $G = 0$.
 
 **goSPL cost.** 77 % of goSPL's run is flow, and 59 % is the priority-flood fill alone; its accumulation KSP is only 5 %. See `LEM_comparison.md` §3.
 
-## NM7 — goSPL and uwsp on a sphere
+## NM7 — goSPL and quagmire3 on a sphere
 
 goSPL's main use is global models, so NM7 runs both codes on **the same spherical triangles**: `SphericalManifold(cellSize=0.035)`, 12,339 nodes, ~220 km spacing. goSPL reads them with the coordinates multiplied by the Earth radius; the mesh is closed, so goSPL runs in global mode with no domain edges and sea level is the only base level.
 
 - **Set-up.** Two continents, spherical caps of 35° and 22°, start 1–2 m above sea level; the ocean floor is at −1 m. Uplift 1 mm/yr on land; uniform rain 1 m/yr; $E = K A^m S$, $K = 5\times10^{-6}$, $m = 0.5$, $n = 1$; no deposition, diffusion or marine sedimentation (goSPL `nodep: True`, `seadepo: False`); 10 Myr.
-- **uwsp** runs on the unit sphere with heights and uplift divided by $R$. With $m = 0.5$ this leaves $K$ and the time unchanged. It uses `base_level=0`, single-flow routing, and land-only pit filling.
+- **quagmire3** runs on the unit sphere with heights and uplift divided by $R$. With $m = 0.5$ this leaves $K$ and the time unchanged. It uses `base_level=0`, single-flow routing, and land-only pit filling.
 - **A goSPL bug** stops global runs with more than one landmass (`_fillFromEdges` sizes its pit-label array from the target column only, so the IndexError comes from a second continent's label). The script patches that one line at run time and prints a note when it does.
 
 ![NM7](figures_nm/NM7_gospl_sphere.png)
 
-**Routing.** goSPL's discharge equals uwsp's drainage area on the same surface to 0.02 % in the median (10–90 %: 0.997–1.003). In both codes all the water of each continent leaves at the coast (outflow / land area 1.000 in uwsp; 0.9996 and 1.0005 in goSPL).
+**Routing.** goSPL's discharge equals quagmire3's drainage area on the same surface to 0.02 % in the median (10–90 %: 0.997–1.003). In both codes all the water of each continent leaves at the coast (outflow / land area 1.000 in quagmire3; 0.9996 and 1.0005 in goSPL).
 
 **Steady state** (reached after ~2 Myr in both):
 
 | Run | inland channels: median $K A^m S/U$ (10–90 %) | river mouths | mean h, C1 / C2 | max h, C1 / C2 | steps | wall |
 |---|---|---|---|---|---|---|
 | goSPL, Δt = 20 kyr | 1.0002 (0.999–1.001) | 1.60 (1.53–2.07) | 454 / 399 m | 1107 / 983 m | 500 | 10 s |
-| goSPL, Δt = 5 kyr | — | 1.16 | 7 m above uwsp on average | | 800 (4 Myr) | 17 s |
-| uwsp (explicit) | 1.0000 | 1.000 | 432 / 378 m | 1083 / 946 m | 1279 | 32 s (229 s before) |
+| goSPL, Δt = 5 kyr | — | 1.16 | 7 m above quagmire3 on average | | 800 (4 Myr) | 17 s |
+| quagmire3 (explicit) | 1.0000 | 1.000 | 432 / 378 m | 1083 / 946 m | 1279 | 32 s (229 s before) |
 
 - **Inland the codes agree with the law** to 0.1 %.
 - **River mouths are a goSPL time-step effect.** A mouth drains into an ocean node that is never uplifted. goSPL's step erodes before that step's uplift reaches the receiver, so at steady state the mouth's slope is steeper by $1 + c$, with $c = K A^m \Delta t / \Delta x$: 1.599 measured against 1.586 predicted. Inland the receiver is uplifted too and the factor cancels. With Δt = 5 kyr the factor falls to 1.16 (predicted 1.146).
 - **The continents sit on their mouths.** goSPL's mouths are 18 m higher (52 vs 34 m), so its continents are ~22 m (5 %) higher on average; 7 m with Δt = 5 kyr.
-- **Cost.** goSPL 21 ms per step; uwsp 25 ms per explicit step, 3× longer in total (180 ms and 22× before the faster rebuild of 2026-11-29). goSPL's profile is as on the plane: flow 68 % (priority-flood fill 53 %), flow KSP 5 %, erosion 21 %.
+- **Cost.** goSPL 21 ms per step; quagmire3 25 ms per explicit step, 3× longer in total (180 ms and 22× before the faster rebuild of 2026-11-29). goSPL's profile is as on the plane: flow 68 % (priority-flood fill 53 %), flow KSP 5 %, erosion 21 %.
 
 ## Not reproduced here
 
-| Code | What it shows | Why not run here | What uwsp has instead |
+| Code | What it shows | Why not run here | What quagmire3 has instead |
 |---|---|---|---|
 | Badlands | deltas, marine stratigraphy, flexure, waves, reefs | needs a PETSc/Docker build | none of these processes; water and sediment stop at sea level |
-| goSPL (not covered by NM6–NM7) | paleo-landscapes on plate reconstructions, marine deposition, flexure | needs plate-reconstruction inputs | uwsp on `SphericalManifold` / shell surfaces (Tutorial Ex10–Ex12), coupled spherical shell (Coupling Ex2) |
+| goSPL (not covered by NM6–NM7) | paleo-landscapes on plate reconstructions, marine deposition, flexure | needs plate-reconstruction inputs | quagmire3 on `SphericalManifold` / shell surfaces (Tutorial Ex10–Ex12), coupled spherical shell (Coupling Ex2) |
 
 ## Summary of the findings
 
-1. **Identical routing.** uwsp's steepest-descent routing reproduces fastscapelib's node by node, and its implicit KSP accumulation is as fast as fastscapelib's traversal.
+1. **Identical routing.** quagmire3's steepest-descent routing reproduces fastscapelib's node by node, and its implicit KSP accumulation is as fast as fastscapelib's traversal.
 2. **Same physics.** Steady states (NM2, NM5, NM6, and on a sphere NM7), diffusion (NM3) and transient retreat (NM4, NM6) agree with fastscapelib, Landlab, goSPL and the analytic solutions.
 3. **Missing features**, compared with FastScape/goSPL/Landlab:
    - routing across depressions inside each step;
@@ -207,7 +207,7 @@ goSPL's main use is global models, so NM7 runs both codes on **the same spherica
    - (cheaper network rebuilds: done on 2026-11-29, 4–10× faster runs; B7.)
 
    The first two account for 3–100× longer serial run times.
-4. **uwsp's own ground:**
+4. **quagmire3's own ground:**
    - distributed meshes;
    - spherical surfaces;
    - in-memory coupling with underworld3 Stokes.

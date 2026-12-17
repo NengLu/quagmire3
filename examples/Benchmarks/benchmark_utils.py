@@ -1,4 +1,4 @@
-"""Helpers shared by the uwsp benchmarks: point sets, surfaces, gathered fields, error norms.
+"""Helpers shared by the quagmire3 benchmarks: point sets, surfaces, gathered fields, error norms.
 
 All functions are collective (call them on every rank); gathered arrays are the
 same on every rank, ordered by coordinates.
@@ -11,8 +11,8 @@ import numpy as np
 
 import underworld3 as uw
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-from uwsp import Quagmire, mesh_from_points  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src"))
+from quagmire3 import Quagmire  # noqa: E402
 
 
 FIG_DIR = "figures_benchmarks"
@@ -91,7 +91,7 @@ def disc_points(R, dx, jitter=0.0, seed=1):
 
 def make_surface(x, y, outflow, height, downhill_neighbours=2, base_level=None, neighbour_rule="height"):
     """A Quagmire surface of points (x, y); ``outflow`` marks outflow points; ``height(x, y)`` (numpy)."""
-    mesh = mesh_from_points(x, y, bmask=~np.asarray(outflow, dtype=bool))
+    mesh = uw.meshing.DelaunayMesh(x, y, on_boundary=np.asarray(outflow, dtype=bool), boundary_name="Outflow")
     sp = Quagmire(mesh, downhill_neighbours=downhill_neighbours, base_level=base_level,
                   neighbour_rule=neighbour_rule)
     c = np.asarray(sp.topography.coords)

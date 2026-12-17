@@ -3,7 +3,7 @@
 #
 # `sp.cumulative_flow` computes upstream integrals,
 # $\mathbf a = (\mathbf I - \mathbf D)^{-1}\mathbf v$: the drainage area, the discharge
-# and the sediment flux. It is called several times per time step. uwsp now has
+# and the sediment flux. It is called several times per time step. quagmire3 now has
 # two solvers:
 #
 # | `flow_solver` | Algorithm | Iterations |
@@ -15,7 +15,7 @@
 #
 # | `flow_pc` | Block solve | Iterations |
 # |---|---|---|
-# | `"topological"` | exact: a sweep in flow order (hybrid IDA, `uwsp._flowpc`) | 1 in serial; in parallel, one more per partition boundary a river crosses |
+# | `"topological"` | exact: a sweep in flow order (hybrid IDA, `quagmire3.flow`) | 1 in serial; in parallel, one more per partition boundary a river crosses |
 # | `"ilu"` (the former default) | ILU(0) in mesh order | 1–50, more with several receivers |
 # | `"auto"` (default) | `"topological"` on one rank, `"ilu"` on several | |
 #
@@ -44,8 +44,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 import underworld3 as uw
-from benchmark_utils import disc_points, make_surface, print_table, fig_dir     # also puts uwsp on the path
-from uwsp import ErosionDepositionPrecipitation
+from benchmark_utils import disc_points, make_surface, print_table, fig_dir     # also puts quagmire3 on the path
+from quagmire3 import ErosionDepositionPrecipitation
 from mpi4py import MPI
 
 out = fig_dir()
@@ -147,7 +147,7 @@ print_table(("receivers", "dx (km)", "nodes", "cascade mat-vecs", "KSP its, ILU"
 # as $1/\Delta x$: about $\sqrt{\text{nodes}}$ (75 → 308 here).
 #
 # **ILU(0).** Its iterations grow much more slowly than the cascade's (4 → 22
-# with one receiver). ILU(0) with uwsp's ring-wise node numbering is close to,
+# with one receiver). ILU(0) with quagmire3's ring-wise node numbering is close to,
 # but not exactly, a flow-ordered triangular solve; with two or three receivers
 # it drops more fill-in and needs more iterations (17 → 51).
 #

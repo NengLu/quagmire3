@@ -1,7 +1,7 @@
 # %% [markdown]
-# # NM7: uwsp against goSPL on a sphere
+# # NM7: quagmire3 against goSPL on a sphere
 #
-# goSPL's main use is global landscape evolution on a spherical mesh; uwsp runs on
+# goSPL's main use is global landscape evolution on a spherical mesh; quagmire3 runs on
 # any underworld3 surface, including `SphericalManifold`. This case runs both on
 # **the same spherical triangles**, with the same continents, uplift and erosion law.
 #
@@ -18,19 +18,19 @@
 #   rain 1 m/yr; stream power $E = K A^m S$ with $K = 5\times10^{-6}$, $m = 0.5$,
 #   $n = 1$; no deposition, no hillslope diffusion, no marine sedimentation
 #   (goSPL `nodep: True`, `seadepo: False`); 10 Myr (steady after ~2 Myr).
-# - **uwsp:** single-flow routing (`downhill_neighbours=1`), `base_level=0`,
+# - **quagmire3:** single-flow routing (`downhill_neighbours=1`), `base_level=0`,
 #   explicit `ErosionDepositionPrecipitation`, land pits swamp-filled after each
 #   step (only above sea level, the ocean is never filled).
 # - **goSPL:** `flowdir: 1`, implicit SPL, priority-flood depressions, Δt = 20 kyr.
 #
-# **Units in uwsp.** The uwsp sphere has radius 1. With $m = 0.5$ the erosion law
+# **Units in quagmire3.** The quagmire3 sphere has radius 1. With $m = 0.5$ the erosion law
 # is unchanged if heights and uplift are also divided by $R$: $h' = h/R$,
 # $U' = U/R$, $A' = A/R^2$, so $K A'^{1/2} S = E/R$ with the same $K$, and the
 # time is in years in both codes. Results are converted back to metres.
 #
 # **Measures.**
 #
-# 1. **Routing on the sphere:** goSPL's final discharge against uwsp's drainage
+# 1. **Routing on the sphere:** goSPL's final discharge against quagmire3's drainage
 #    area on the same surface, and the water balance at the coast.
 # 2. **Steady-state law** $K A^m S / U = 1$ node by node on the land channels.
 # 3. **Relief and hypsometry** of each continent, and the approach to steady state.
@@ -49,7 +49,7 @@ import matplotlib.pyplot as plt
 import underworld3 as uw
 
 from nm_utils import Timer, print_table, FIG_DIR, HERE
-from uwsp import Quagmire, ErosionDepositionPrecipitation
+from quagmire3 import Quagmire, ErosionDepositionPrecipitation
 from gospl.model import Model as GosplModel
 
 def _patch_gospl_pitgraph():
@@ -86,7 +86,7 @@ DT_G, T_OUT = 2.0e4, 2.5e5
 OCEAN = -1.0                 # m
 
 # %% [markdown]
-# ## The sphere, the continents and the uwsp surface
+# ## The sphere, the continents and the quagmire3 surface
 
 # %%
 mesh = uw.meshing.SphericalManifold(radius=1.0, cellSize=CELL)
@@ -109,7 +109,7 @@ for k, (c, rad) in enumerate(CAPS.values(), start=1):
 land0 = cont_id > 0
 noise = np.random.default_rng(11).random(sp.npoints)
 h0 = np.where(land0, 1.0 + noise, OCEAN)                 # m
-node_area = np.asarray(sp.area) * R**2                   # m^2 (uwsp nodal areas)
+node_area = np.asarray(sp.area) * R**2                   # m^2 (quagmire3 nodal areas)
 
 
 def fill_land_pits(sp, passes=50):
@@ -177,7 +177,7 @@ output:
 
 
 def run_gospl(tag, t_end=T_END, dt=DT_G):
-    """Run goSPL on the sphere; returns heights, discharge, snapshots (uwsp node order), timings and profile."""
+    """Run goSPL on the sphere; returns heights, discharge, snapshots (quagmire3 node order), timings and profile."""
     yml = gospl_sphere_inputs(tag, h0, np.where(land0, U, 0.0), t_end, dt)
     t0 = time.perf_counter()
     model = GosplModel(yml, verbose=False, profile=True)
@@ -209,7 +209,7 @@ h_g, Q_g, snaps_g, gospl_run, prof = run_gospl("sphere")
 h_g5, Q_g5, _s, gospl_run5, _p = run_gospl("sphere_dt5k", t_end=4.0e6, dt=DT_G / 4)
 
 # %% [markdown]
-# ## uwsp (explicit)
+# ## quagmire3 (explicit)
 
 # %%
 sp._set_height(h0 / R)
@@ -231,21 +231,21 @@ with timer:
             snaps_u.append(sp._graph_values(sp.topography).copy() * R)
             next_out += T_OUT
             if abs(t / 1e6 - round(t / 1e6)) < 1e-9:
-                print(f"  uwsp t = {t / 1e6:.0f} Myr, {steps} steps, {timer_now() - t_start:.0f} s", flush=True)
+                print(f"  quagmire3 t = {t / 1e6:.0f} Myr, {steps} steps, {timer_now() - t_start:.0f} s", flush=True)
 h_u = sp._graph_values(sp.topography).copy() * R
-print(f"uwsp: {steps} explicit steps in {timer.total:.1f} s")
+print(f"quagmire3: {steps} explicit steps in {timer.total:.1f} s")
 
 # %% [markdown]
 # ## 1. Routing on the sphere
 #
-# uwsp's single-flow drainage area is computed on goSPL's final surface and
+# quagmire3's single-flow drainage area is computed on goSPL's final surface and
 # compared with goSPL's discharge there (rain 1 m/yr, so discharge in m³/yr equals
 # the drained area in m²). The node areas differ slightly (goSPL: Voronoi cells;
-# uwsp: one third of the adjacent triangles), so the comparison is a ratio.
+# quagmire3: one third of the adjacent triangles), so the comparison is a ratio.
 
 # %%
 def slope_area(h):
-    """Steepest receiver slope and single-flow drainage area (m²) of surface h (m) on the uwsp mesh."""
+    """Steepest receiver slope and single-flow drainage area (m²) of surface h (m) on the quagmire3 mesh."""
     sp._set_height(h / R)
     S = sp.downstream_slope()
     A = sp._graph_values(sp.upstream_area) * R**2
@@ -258,13 +258,13 @@ land_g = h_g > 0
 big = land_g & (A_on_g > 20 * np.median(node_area))
 ratio_Q = Q_g[big] / A_on_g[big]
 # water leaving each continent: the drained area of the land nodes whose receiver is in the sea
-rows = [("goSPL discharge / uwsp area, rivers (A > 20 cells)", f"{np.median(ratio_Q):.4f}",
+rows = [("goSPL discharge / quagmire3 area, rivers (A > 20 cells)", f"{np.median(ratio_Q):.4f}",
          f"{np.percentile(ratio_Q, 10):.3f} – {np.percentile(ratio_Q, 90):.3f}", int(big.sum()))]
 mouth = land_g & (h_g[rcv_g] <= 0.0)
 if True:
     for k, name in enumerate(CAPS, start=1):
         sel = mouth & (cont_id == k)
-        rows.append((f"{name}: outflow at the coast / land area (uwsp)",
+        rows.append((f"{name}: outflow at the coast / land area (quagmire3)",
                      f"{A_on_g[sel].sum() / node_area[land_g & (cont_id == k)].sum():.4f}", "", int(sel.sum())))
         rows.append((f"{name}: outflow at the coast / land area (goSPL)",
                      f"{Q_g[sel].sum() / node_area[land_g & (cont_id == k)].sum():.4f}", "", int(sel.sum())))
@@ -273,11 +273,11 @@ print_table(("quantity", "median / value", "10–90 %", "nodes"), rows)
 # %% [markdown]
 # **Routing on the sphere agrees.**
 #
-# - goSPL's discharge equals uwsp's drainage area on the same surface to 0.02 %
+# - goSPL's discharge equals quagmire3's drainage area on the same surface to 0.02 %
 #   in the median (10–90 %: 0.997–1.003). The spread is the difference between
-#   goSPL's Voronoi node areas and uwsp's nodal areas.
+#   goSPL's Voronoi node areas and quagmire3's nodal areas.
 # - All the water of each continent leaves at the coast in both codes: outflow /
-#   land area = 1.0000 (uwsp) and 0.9996 / 1.0005 (goSPL) for the two continents.
+#   land area = 1.0000 (quagmire3) and 0.9996 / 1.0005 (goSPL) for the two continents.
 
 # %% [markdown]
 # ## 2. Steady-state law, relief and cost
@@ -300,7 +300,7 @@ def pr(q):
 
 
 res = {"goSPL (implicit, 20 kyr)": (h_g, A_on_g, S_g, rcv_g, gospl_run["steps"], gospl_run["run"]),
-       "uwsp (explicit)": (h_u, A_u, S_u, rcv_u, steps, timer.total)}
+       "quagmire3 (explicit)": (h_u, A_u, S_u, rcv_u, steps, timer.total)}
 rows = []
 for label, (h, A, S, rcv, n, wall) in res.items():
     q_in, q_mouth = law(A, S, h, rcv)
@@ -313,7 +313,7 @@ print_table(("run", "steps", "wall (s)", "K A^m S/U: all channels, median (10–
              "river mouths", "max h C1 (m)", "mean h C1 (m)", "max h C2 (m)", "mean h C2 (m)"), rows)
 mouth_g = (h_g > 0) & (h_g[rcv_g] <= 0) & (A_on_g > 20 * np.median(node_area))
 print(f"river mouths (A > 20 cells): {int(mouth_g.sum())}; mean height there goSPL {h_g[mouth_g].mean():.0f} m, "
-      f"uwsp {h_u[mouth_g].mean():.0f} m")
+      f"quagmire3 {h_u[mouth_g].mean():.0f} m")
 
 # River mouths: the receiver is an ocean node that is never uplifted. goSPL erodes before the
 # step's uplift is felt by the receiver, so at steady state c (h - h_r) = U dt (1 + c) with
@@ -328,9 +328,9 @@ rows = [("goSPL, dt = 20 kyr", f"{np.median(q_mouth):.3f}", f"{np.median(1 + c_m
          f"{(h_g - h_u)[both0 := (h_g > 0) & (h_u > 0)].mean():.0f}", f"{gospl_run['run']:.1f}"),
         ("goSPL, dt = 5 kyr", f"{np.median(q_mouth5):.3f}", f"{np.median(1 + c_mouth / 4):.3f}",
          f"{h_g5[mouth_g].mean():.0f}", f"{(h_g5 - h_u)[both0].mean():.0f}", f"{gospl_run5['run']:.1f}"),
-        ("uwsp (explicit)", "1.000", "1", f"{h_u[mouth_g].mean():.0f}", "0", f"{timer.total:.1f}")]
+        ("quagmire3 (explicit)", "1.000", "1", f"{h_u[mouth_g].mean():.0f}", "0", f"{timer.total:.1f}")]
 print_table(("run", "river mouths: median K A^m S/U", "1 + K A^m dt/dx",
-             "mean mouth height (m)", "mean land height − uwsp (m)", "wall (s)"), rows)
+             "mean mouth height (m)", "mean land height − quagmire3 (m)", "wall (s)"), rows)
 
 # %% [markdown]
 # **Steady state (10 Myr; reached after ~2 Myr in both codes).**
@@ -338,7 +338,7 @@ print_table(("run", "river mouths: median K A^m S/U", "1 + K A^m dt/dx",
 # | | inland channels: median $K A^m S/U$ (10–90 %) | river mouths | mean h, C1 / C2 | max h, C1 / C2 | steps | wall |
 # |---|---|---|---|---|---|---|
 # | goSPL, Δt = 20 kyr | 1.0002 (0.999–1.001) | 1.60 (1.53–2.07) | 454 / 399 m | 1107 / 983 m | 500 | 10 s |
-# | uwsp (explicit) | 1.0000 (1.000–1.000) | 1.000 | 432 / 378 m | 1083 / 946 m | 1279 | 32 s |
+# | quagmire3 (explicit) | 1.0000 (1.000–1.000) | 1.000 | 432 / 378 m | 1083 / 946 m | 1279 | 32 s |
 #
 # - **Inland the two codes agree with the law** to 0.1 %.
 # - **River mouths.** The 19 large river mouths drain into ocean nodes that are
@@ -349,12 +349,12 @@ print_table(("run", "river mouths: median K A^m S/U", "1 + K A^m dt/dx",
 # - **The whole continent sits on its mouths**: goSPL's mouths are 18 m higher
 #   (52 vs 34 m), and the continents ~22 m higher on average (5 %).
 # - **It is a time-step effect.** With Δt = 5 kyr the mouth factor falls to 1.16
-#   (predicted 1.146) and the offset to 7 m. uwsp's explicit step does not have it.
+#   (predicted 1.146) and the offset to 7 m. quagmire3's explicit step does not have it.
 
 d = h_g - h_u
 both = (h_g > 0) & (h_u > 0)
-print(f"goSPL − uwsp on land: mean {d[both].mean():.0f} m, median |d| {np.median(np.abs(d[both])):.0f} m; "
-      f"land nodes goSPL {int((h_g > 0).sum())}, uwsp {int((h_u > 0).sum())}, initial {int(land0.sum())}")
+print(f"goSPL − quagmire3 on land: mean {d[both].mean():.0f} m, median |d| {np.median(np.abs(d[both])):.0f} m; "
+      f"land nodes goSPL {int((h_g > 0).sum())}, quagmire3 {int((h_u > 0).sum())}, initial {int(land0.sum())}")
 
 # approach to steady state: mean land height every T_OUT
 times = np.arange(len(snaps_g)) * T_OUT / 1e6
@@ -363,7 +363,7 @@ mean_u = [s[land0].mean() for s in snaps_u]
 for tm in (0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 10.0):
     k = int(round(tm * 1e6 / T_OUT))
     if k < len(mean_g) and k < len(mean_u):
-        print(f"t = {tm:4.1f} Myr: mean land height goSPL {mean_g[k]:.0f} m, uwsp {mean_u[k]:.0f} m")
+        print(f"t = {tm:4.1f} Myr: mean land height goSPL {mean_g[k]:.0f} m, quagmire3 {mean_u[k]:.0f} m")
 
 if prof:
     total = prof["__meta__"]["total_wall"] if prof.get("__meta__") else None
@@ -374,7 +374,7 @@ if prof:
 
 # %% [markdown]
 # **Cost (serial, 12,339 nodes).** goSPL takes 500 implicit 20 kyr steps in 10 s
-# (21 ms per step); uwsp 1279 explicit steps in 32 s (25 ms per step), about 3×
+# (21 ms per step); quagmire3 1279 explicit steps in 32 s (25 ms per step), about 3×
 # longer (229 s and 22× before the faster rebuild of 2026-11-29). goSPL's profile on the sphere is the same as on the plane (NM6): flow 68 %,
 # of which the priority-flood fill is 53 % of the run; the flow KSP is 5 % and the
 # implicit erosion 21 %.
@@ -395,11 +395,11 @@ vmax = max(h_g.max(), h_u.max())
 fig = plt.figure(figsize=(17, 10))
 mollweide(fig.add_subplot(2, 3, 1, projection="mollweide"), h_g, f"goSPL, {T_END / 1e6:.0f} Myr (max {h_g.max():.0f} m)",
           vmin=-50, vmax=vmax)
-mollweide(fig.add_subplot(2, 3, 2, projection="mollweide"), h_u, f"uwsp, {T_END / 1e6:.0f} Myr (max {h_u.max():.0f} m)",
+mollweide(fig.add_subplot(2, 3, 2, projection="mollweide"), h_u, f"quagmire3, {T_END / 1e6:.0f} Myr (max {h_u.max():.0f} m)",
           vmin=-50, vmax=vmax)
 lim = np.percentile(np.abs(d[both]), 98)
 mollweide(fig.add_subplot(2, 3, 3, projection="mollweide"), np.where(both, d, np.nan),
-          "goSPL − uwsp (land)", cmap="RdBu_r", vmin=-lim, vmax=lim, label="Δh (m)")
+          "goSPL − quagmire3 (land)", cmap="RdBu_r", vmin=-lim, vmax=lim, label="Δh (m)")
 ax = fig.add_subplot(2, 3, 4)
 AA = np.logspace(np.log10(np.median(node_area)), np.log10(node_area[land0].sum()), 50)
 ax.loglog(AA, U / K * AA ** -M, "-", color="0.6", lw=3, label="S = (U/K) A^-m", zorder=1)
@@ -425,11 +425,11 @@ ax.set_title("Hypsometry per continent")
 ax.legend(fontsize=7)
 ax = fig.add_subplot(2, 3, 6)
 ax.plot(times, mean_g, "o-", ms=3, label="goSPL")
-ax.plot(np.arange(len(mean_u)) * T_OUT / 1e6, mean_u, "s--", ms=3, label="uwsp")
+ax.plot(np.arange(len(mean_u)) * T_OUT / 1e6, mean_u, "s--", ms=3, label="quagmire3")
 ax.set_xlabel("time (Myr)")
 ax.set_ylabel("mean height of the continents (m)")
 ax.set_title("Approach to steady state")
 ax.legend(fontsize=8)
-fig.suptitle("NM7. uwsp and goSPL on the same spherical mesh (12,339 nodes, ~220 km)", fontsize=12)
+fig.suptitle("NM7. quagmire3 and goSPL on the same spherical mesh (12,339 nodes, ~220 km)", fontsize=12)
 fig.savefig(f"{FIG_DIR}/NM7_gospl_sphere.png", dpi=120, bbox_inches="tight")
 plt.close(fig)

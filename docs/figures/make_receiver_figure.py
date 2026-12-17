@@ -1,4 +1,4 @@
-"""Figure for docs/uwsp_summary.md: lowest-neighbour (Quagmire) vs steepest-neighbour receivers.
+"""Figure for docs/quagmire3_summary.md: lowest-neighbour (Quagmire) vs steepest-neighbour receivers.
 
 Run from docs/figures/:  python make_receiver_figure.py   (writes receiver_rules.png)
 """
@@ -14,7 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "examples", "Benchmarks"))
 from benchmark_utils import hex_points, disc_points, make_surface   # noqa: E402
 
-RULES = (("height", "#d95f02", "lowest neighbour (Quagmire)"), ("slope", "#7570b3", "steepest neighbour (uwsp default)"))
+RULES = (("height", "#d95f02", "lowest neighbour (Quagmire)"), ("slope", "#7570b3", "steepest neighbour (quagmire3 default)"))
 
 
 def surfaces(x, y, outflow, h):

@@ -1,5 +1,5 @@
 # %% [markdown]
-# # NM3: hillslope diffusion with uplift — uwsp, fastscapelib and the analytic solution
+# # NM3: hillslope diffusion with uplift — quagmire3, fastscapelib and the analytic solution
 #
 # A square block $[0, L]^2$ is uplifted at a uniform $U$ and smoothed by linear
 # hillslope diffusion, with all edges at base level $h = 0$:
@@ -19,7 +19,7 @@
 #
 # - **fastscapelib:** `DiffusionADIEroder` on a raster (alternating-direction
 #   implicit finite differences, as in FastScape).
-# - **uwsp:** `uw.systems.Diffusion` (P1 finite elements, backward Euler) through
+# - **quagmire3:** `uw.systems.Diffusion` (P1 finite elements, backward Euler) through
 #   `sp.diffuse`, on the triangulated raster points.
 #
 # Errors are measured at $t = \tau/2$ and $t = 3\tau$ (close to steady), relative to
@@ -32,7 +32,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 import underworld3 as uw
-from nm_utils import fs, raster_points, uwsp_on_points, Timer, print_table, FIG_DIR, order_of_convergence
+from nm_utils import fs, raster_points, quagmire3_on_points, Timer, print_table, FIG_DIR, order_of_convergence
 
 L, U, KAPPA = 10.0e3, 1.0e-4, 10.0
 TAU = L**2 / (2 * np.pi**2 * KAPPA)
@@ -71,11 +71,11 @@ def run_fastscape(nx):
     return x, y, out, timer.total
 
 
-def run_uwsp(nx):
+def run_quagmire3(nx):
     dx = L / (nx - 1)
     x, y = raster_points(nx, nx, dx)
     edge = (x < 1e-6) | (y < 1e-6) | (x > L - 1e-6) | (y > L - 1e-6)
-    sp, order = uwsp_on_points(x, y, edge, lambda xx, yy: np.zeros_like(xx), downhill_neighbours=1)
+    sp, order = quagmire3_on_points(x, y, edge, lambda xx, yy: np.zeros_like(xx), downhill_neighbours=1)
     hill = uw.systems.Diffusion(sp.mesh, sp.topography, order=1)
     hill.constitutive_model = uw.constitutive_models.DiffusionModel
     hill.constitutive_model.Parameters.diffusivity = KAPPA
@@ -98,7 +98,7 @@ def run_uwsp(nx):
 rows, conv, profiles = [], {}, {}
 sizes = (26, 51, 101)
 for nx in sizes:
-    for label, runner in (("fastscapelib ADI", run_fastscape), ("uwsp FE", run_uwsp)):
+    for label, runner in (("fastscapelib ADI", run_fastscape), ("quagmire3 FE", run_quagmire3)):
         x, y, out, wall = runner(nx)
         errs = []
         for t in TIMES:
@@ -123,14 +123,14 @@ for label, e in conv.items():
 # error of the split uplift + ADI step. It falls to 1.0e-3 with Δt = τ/400 and to
 # 3.8e-4 with Δt = τ/1600 (checked separately).
 #
-# **uwsp.** Its finite-element solution converges in space at about first order
+# **quagmire3.** Its finite-element solution converges in space at about first order
 # here, to 1.2e-3 at 100 m. With the same Δt, the P1 backward-Euler step is more
 # accurate in time than the split ADI step.
 #
 # **Cost.** fastscapelib's ADI is a tridiagonal sweep in C++ (0.15 s for 300 steps
-# on 10k nodes). uwsp takes 126 s (160 s before the faster rebuild of 2026-11-29):
+# on 10k nodes). quagmire3 takes 126 s (160 s before the faster rebuild of 2026-11-29):
 # each step does a PETSc FE solve, which is now most of the cost, plus a rebuild of
-# the flow network after the uplift. This test does not need the network, but uwsp
+# the flow network after the uplift. This test does not need the network, but quagmire3
 # always rebuilds it when the topography changes.
 
 # %% [markdown]

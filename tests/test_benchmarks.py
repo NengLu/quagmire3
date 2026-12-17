@@ -1,4 +1,4 @@
-"""Fast versions of examples/Benchmarks (analytic baselines for the uwsp options added there).
+"""Fast versions of examples/Benchmarks (analytic baselines for the quagmire3 options added there).
 
 * ``neighbour_rule="slope"`` routes a plane straight downslope;
 * ``sp.downstream_slope()`` equals the analytic slope of a plane along the routing;
@@ -19,8 +19,8 @@ import pytest
 import underworld3 as uw
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "examples", "Benchmarks"))
-from benchmark_utils import hex_points, make_surface, gather  # noqa: E402  (also puts uwsp on the path)
-from uwsp import ErosionDepositionPrecipitation  # noqa: E402
+from benchmark_utils import hex_points, make_surface, gather  # noqa: E402  (also puts quagmire3 on the path)
+from quagmire3 import ErosionDepositionPrecipitation  # noqa: E402
 
 pytestmark = pytest.mark.level_1
 
@@ -138,7 +138,7 @@ def test_drainage_fractions_partition_the_water(N):
 
 def test_slope_type_defaults_and_steepest_downstream_slope():
     """Defaults are the slope-type rules; the steepest downstream slope does not depend on N."""
-    from uwsp import Quagmire
+    from quagmire3 import Quagmire
     import inspect
     defaults = inspect.signature(Quagmire.__init__).parameters
     assert defaults["neighbour_rule"].default == "slope"

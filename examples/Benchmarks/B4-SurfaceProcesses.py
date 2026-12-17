@@ -13,7 +13,7 @@
 # time step). 4c–4d check the explicit stream-power update of
 # `ErosionDepositionPrecipitation` (mid-point steps of $U - E + D$), with the
 # nodal slope (`slope="nodal"`, Quagmire) and the upwind slope along the flow
-# network (`slope="downstream"`, added to uwsp with this benchmark). 4e checks the
+# network (`slope="downstream"`, added to quagmire3 with this benchmark). 4e checks the
 # deposition recursion, which reproduces the analytic ratio for any mesh and
 # routing (the recursion is exact for uniform $E$; see the derivation below).
 
@@ -26,8 +26,8 @@ import matplotlib.pyplot as plt
 
 import underworld3 as uw
 from benchmark_utils import (hex_points, disc_points, make_surface, gather, order_of_convergence,
-                             print_table, fig_dir)     # also puts uwsp on the path
-from uwsp import ErosionDepositionPrecipitation
+                             print_table, fig_dir)     # also puts quagmire3 on the path
+from quagmire3 import ErosionDepositionPrecipitation
 from mpi4py import MPI
 
 out = fig_dir()
@@ -253,7 +253,7 @@ if uw.mpi.rank == 0:
     fig, axes = plt.subplots(2, 3, figsize=(16, 9))
     r, S = figs["slope"]
     ax = axes[0, 0]
-    ax.scatter(r, S, s=2, alpha=0.5, label="uwsp nodal slope (dx = 0.04, jittered)")
+    ax.scatter(r, S, s=2, alpha=0.5, label="quagmire3 nodal slope (dx = 0.04, jittered)")
     rr = np.linspace(0, r.max(), 50)
     ax.plot(rr, 2 * rr, "k-", label="|∇h| = 2r")
     ax.set_xlabel("r")

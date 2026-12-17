@@ -1,4 +1,4 @@
-"""Tests of the uw3 tectonics <-> surface-process coupling (uwsp.coupling).
+"""Tests of the uw3 tectonics <-> surface-process coupling (quagmire3.coupling).
 
 Plan tests (see examples/Coupling/README.md):
 
@@ -26,7 +26,10 @@ Plan tests (see examples/Coupling/README.md):
   comes back, with an error that shrinks with the mesh size;
 * G  coupling-interval convergence: the error against a run coupled every step
   falls as the coupling interval shrinks;
-* H  goSPL / Badlands adapters: import checks only (no coupling yet).
+* H  goSPL / Badlands: goSPL is underworld3's backend, Badlands not supported yet.
+
+``quagmire3.coupling`` now forwards to ``underworld3.coupling.surface``: these tests run
+through its deprecated aliases, so they also check that the aliases keep the old results.
 """
 
 import os
@@ -42,13 +45,13 @@ import underworld3 as uw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(HERE, ".."))
+sys.path.insert(0, os.path.join(HERE, "..", "src"))
 
 import coupling_cases as cases  # noqa: E402
-from uwsp.coupling import (SurfaceInterpolator, TectonicSurfaceCoupler, GoSPLSurface,  # noqa: E402
+from quagmire3.coupling import (SurfaceInterpolator, TectonicSurfaceCoupler, GoSPLSurface,  # noqa: E402
                            BadlandsSurface, available_surface_models)
 
-pytestmark = pytest.mark.level_2
+pytestmark = [pytest.mark.level_2, pytest.mark.filterwarnings("ignore::DeprecationWarning")]
 
 
 def _gmax(value):
@@ -248,13 +251,14 @@ def test_E_ale_box_geometry_and_uplift():
     surface = cases.box_surface(cell=0.04)
     mesh = cases.tectonic_box(res=(10, 5, 4))
     U, dt = 0.02, 0.5
+    s = np.asarray(mesh.X.coords)[:, 2] / cases.TOP          # level of each node in its column
     coupler = TectonicSurfaceCoupler(mesh, cases.uniform_velocity((0.0, 0.0, U)), surface, feedback="ale")
     x = np.asarray(mesh.X.coords)
-    top = np.isclose(coupler._s, 1.0)
+    top = np.isclose(s, 1.0)
     bump = 0.5 + 0.1 * np.exp(-((x[:, 0] - 0.6) ** 2 + (x[:, 1] - 0.5) ** 2) / 0.15**2)
     # every check is reduced over the ranks before asserting (no rank may stop alone)
     assert _local_max(np.abs(x[top, 2] - bump[top])) < 5.0e-3             # P1 surface of a 0.04 mesh
-    assert _local_max(np.abs(x[np.isclose(coupler._s, 0.0), 2])) < 1.0e-12  # the bottom stays
+    assert _local_max(np.abs(x[np.isclose(s, 0.0), 2])) < 1.0e-12  # the bottom stays
     z_before = x[:, 2].copy()
     coupler.step(dt)
     x = np.asarray(mesh.X.coords)
@@ -262,7 +266,7 @@ def test_E_ale_box_geometry_and_uplift():
     assert _local_max(np.abs(x[interior, 2] - z_before[interior] - U * dt)) < 1.0e-9
     # columns keep their order: z still increases with the original level s
     column = np.isclose(x[:, 0], 1.0) & np.isclose(x[:, 1], 0.6)
-    z_col = x[column, 2][np.argsort(coupler._s[column])]
+    z_col = x[column, 2][np.argsort(s[column])]
     steps = np.diff(z_col)
     assert _local_max(-steps if steps.size else np.array([-1.0])) < 0.0
 
@@ -385,17 +389,21 @@ def test_G_coupling_interval_convergence():
 # ----------------------------------------------------------------- H external codes
 
 
-def test_H_external_adapters_import_checks():
+def test_H_external_codes():
     status = available_surface_models()
-    assert set(status) == {"uwsp", "goSPL", "Badlands"}
-    assert status["uwsp"][0]
-    for cls in (GoSPLSurface, BadlandsSurface):
-        ok, detail = cls.available()
-        if ok:
-            surface = cls()
-            assert surface.advects
-            with pytest.raises(NotImplementedError):
-                surface.move(None, None, 1.0)
-        else:
-            with pytest.raises(ImportError, match=cls.name):
-                cls()
+    assert set(status) == {"quagmire3", "goSPL", "Badlands"}
+    assert status["quagmire3"][0] and not status["Badlands"][0]
+    assert GoSPLSurface.available() == status["goSPL"]
+    with pytest.raises(NotImplementedError, match="Badlands"):
+        BadlandsSurface()
+
+
+def test_the_old_names_warn_and_are_underworld3s():
+    from underworld3.coupling.surface import SurfaceCoupler
+    from underworld3.coupling.surface.backends.uwsp import UwspSurface
+    with pytest.warns(DeprecationWarning, match="kappa=diffusivity"):
+        surface = cases.box_surface(cell=0.1)
+    mesh = cases.tectonic_box(res=(4, 2, 2))
+    with pytest.warns(DeprecationWarning, match="SurfaceCoupler"):
+        coupler = TectonicSurfaceCoupler(mesh, cases.uniform_velocity((0.0, 0.0, 0.0)), surface, feedback="ale")
+    assert isinstance(surface, UwspSurface) and isinstance(coupler, SurfaceCoupler)

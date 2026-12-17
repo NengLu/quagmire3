@@ -2,7 +2,7 @@
 # # Benchmark 2: filling closed depressions ("water fill") against analytic lake levels
 #
 # Flow routing needs a surface without closed depressions: every pit must be
-# filled up to the level at which its water spills out. uwsp has two fills:
+# filled up to the level at which its water spills out. quagmire3 has two fills:
 #
 # * `low_points_swamp_fill` (Quagmire's swamp fill): every closed catchment is
 #   raised to the height of its lowest rim node (the spill point), with a tiny
@@ -98,7 +98,7 @@ uw.pprint(f"A (pit on a slope): saddle x = {saddle_A:.5f}, level = {level_A:.6f}
 uw.pprint(f"B (breached crater): level = {level_B:.6f}, area = {area_B:.5f}, volume = {volume_B:.4e}")
 
 # %% [markdown]
-# ## uwsp fills on meshes of decreasing size (jittered hexagonal lattices)
+# ## quagmire3 fills on meshes of decreasing size (jittered hexagonal lattices)
 
 # %%
 def fill(case, dx, method):

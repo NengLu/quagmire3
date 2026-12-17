@@ -111,16 +111,16 @@ for N in (1, 3):
     sp.dm.localToGlobal(sp.lvec, b)
     for label, ksp_type, pc in (("Richardson, no PC (= cascade)", "richardson", "none"),
                                 ("Richardson, Jacobi", "richardson", "jacobi"),
-                                ("Richardson, block-Jacobi ILU(0) (former uwsp default)", "richardson", "bjacobi"),
-                                ("Richardson, topological block solve (uwsp default)", "richardson", "topological"),
+                                ("Richardson, block-Jacobi ILU(0) (former quagmire3 default)", "richardson", "bjacobi"),
+                                ("Richardson, topological block solve (quagmire3 default)", "richardson", "topological"),
                                 ("GMRES(30), no PC", "gmres", "none"),
                                 ("GMRES, block-Jacobi ILU(0)", "gmres", "bjacobi"),
                                 ("preonly, LU", "preonly", "lu")):
         ksp = PETSc.KSP().create()
         ksp.setOperators(op)
         ksp.setType(ksp_type)
-        if pc == "topological":                  # exact block solve in flow order (uwsp._flowpc)
-            from uwsp._flowpc import TopologicalBlockPC
+        if pc == "topological":                  # exact block solve in flow order (quagmire3.flow)
+            from quagmire3.flow import TopologicalBlockPC
             ksp.getPC().setType(PETSc.PC.Type.PYTHON)
             ksp.getPC().setPythonContext(TopologicalBlockPC(sp))
         else:
@@ -155,7 +155,7 @@ for ax, N in zip(axes, (1, 3)):
 fig.savefig(os.path.join(HERE, "flow_convergence.png"), dpi=130, bbox_inches="tight")
 plt.close(fig)
 
-# ---------------------------------------------------------------- 4. rebuild breakdown, uwsp vs fastscapelib vs Landlab
+# ---------------------------------------------------------------- 4. rebuild breakdown, quagmire3 vs fastscapelib vs Landlab
 def profile_rebuild(N, dx, repeats=3):
     x, y = disc_points(1.0, dx, jitter=0.5)
     sp = make_surface(x, y, np.hypot(x, y) > 1 - 1e-9, rough_cone, downhill_neighbours=N, neighbour_rule="slope")
@@ -243,7 +243,7 @@ for (N, dx), (npts_, total, stages) in rebuild.items():
     for c, (k, v) in zip(colors, stages.items()):
         ax.barh(ypos, 1e3 * v, left=left, color=c, label=k if ypos == 0 else None)
         left += 1e3 * v
-    labels.append(f"uwsp rebuild, N = {N}")
+    labels.append(f"quagmire3 rebuild, N = {N}")
     ypos += 1
 for k, v in ref.items():
     ax.barh(ypos, 1e3 * v, color="0.4")

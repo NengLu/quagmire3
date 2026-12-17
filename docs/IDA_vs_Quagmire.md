@@ -1,13 +1,13 @@
 # IDA and Quagmire: two ways to accumulate flow
 
-*CouplingQuagmire / uwsp, 2026-11-16.*
+*CouplingQuagmire / quagmire3, 2026-11-16.*
 
 **Papers.**
 
 - **IDA:** Richardson, Hill & Perron (2014), *IDA: An implicit, parallelizable method for calculating drainage area*, Water Resour. Res. 50, 4110–4130.
-- **Quagmire:** Moresi, Mather & Beucher (2018), *Localising feedback mechanisms in eroding landscapes*. Quagmire, and so uwsp, implements this method.
+- **Quagmire:** Moresi, Mather & Beucher (2018), *Localising feedback mechanisms in eroding landscapes*. Quagmire, and so quagmire3, implements this method.
 
-**Measurements** are from uwsp on underworld3 / PETSc 3.25. The test surface is the dome of benchmark B1.2: 126,294 nodes, nodes 0.5 km apart, steepest-neighbour routing.
+**Measurements** are from quagmire3 on underworld3 / PETSc 3.25. The test surface is the dome of benchmark B1.2: 126,294 nodes, nodes 0.5 km apart, steepest-neighbour routing.
 
 ## 1. The common ground: one linear system
 
@@ -29,7 +29,7 @@ The two papers differ in how they evaluate this.
 
 ## 2. How they solve it
 
-| | Quagmire / uwsp (`cumulative_flow`) | IDA |
+| | Quagmire / quagmire3 (`cumulative_flow`) | IDA |
 |---|---|---|
 | Formulation | Explicit series $\sum_k \mathbf D^k \mathbf b$: "move everything one step downhill, add, repeat" (Moresi et al., Eq. 7–8) | Implicit: solve $(\mathbf I - \mathbf D)\mathbf a = \mathbf b$ with a preconditioned iterative solver (Eq. 4) |
 | Algorithm, in solver terms | **Richardson iteration with no preconditioner**, from $\mathbf a_0 = \mathbf b$ | Any PETSc KSP + PC. Best found: Richardson with an ILU-type preconditioner (Euclid) |
@@ -42,9 +42,9 @@ The two papers differ in how they evaluate this.
 | Basin delineation | Labels propagated **uphill** along the steepest tree, taking the max of the labels (iterative sweeps, $O(L)$) | The same linear system with outlet labels in $\mathbf b$. With MFD the labels add up and become ambiguous |
 | Scope | Part of a full landscape-evolution code: pit filling, smoothing, erosion, coupling | Only the drainage-area kernel, plus basin delineation |
 
-**The key observation.** Quagmire's cascade *is* the IDA linear system solved with the simplest possible solver: unpreconditioned Richardson. In uwsp the cascade and `KSPRICHARDSON` with `PCNONE` take the same number of iterations (221 vs 220) and give the same result to $10^{-16}$. IDA's contribution is to treat this as a linear-algebra problem, where a good preconditioner and a warm start can remove most of the iterations.
+**The key observation.** Quagmire's cascade *is* the IDA linear system solved with the simplest possible solver: unpreconditioned Richardson. In quagmire3 the cascade and `KSPRICHARDSON` with `PCNONE` take the same number of iterations (221 vs 220) and give the same result to $10^{-16}$. IDA's contribution is to treat this as a linear-algebra problem, where a good preconditioner and a warm start can remove most of the iterations.
 
-## 3. Measured in uwsp
+## 3. Measured in quagmire3
 
 Same $\mathbf D$ (`sp.downhillMat`) and same right-hand side. Times include the KSP and PC setup. Relative tolerance is $10^{-10}$, and every solution matches the cascade to $10^{-15}$–$10^{-11}$.
 
@@ -80,7 +80,7 @@ This is modest, as IDA found during the early, fast-changing stage of a run. The
 **Reading the results.**
 
 - **Preconditioning wins.** It cuts the iterations by 13–16× in serial and in parallel, and the time by 6–12× in serial and 11–22× on 4 ranks. The cascade's cost is the longest river in hops, and every hop is a communication round.
-- **Why ILU(0) does not finish in one iteration.** uwsp numbers the nodes in mesh order, not in flow order. If the nodes were ordered topologically (the "stack" of Braun & Willett 2013), $\mathbf I - \mathbf D$ would be triangular and its ILU(0) exact. That is the serial-recursion half of hybrid IDA. Block-Jacobi + LU shows the limit: 1 iteration in serial, 11 on 4 ranks, set by how often rivers cross partition boundaries.
+- **Why ILU(0) does not finish in one iteration.** quagmire3 numbers the nodes in mesh order, not in flow order. If the nodes were ordered topologically (the "stack" of Braun & Willett 2013), $\mathbf I - \mathbf D$ would be triangular and its ILU(0) exact. That is the serial-recursion half of hybrid IDA. Block-Jacobi + LU shows the limit: 1 iteration in serial, 11 on 4 ranks, set by how often rivers cross partition boundaries.
 - **Restarted Krylov methods without a preconditioner fail.** A nilpotent operator with long chains needs a Krylov space as large as $L$, and GMRES(30) never builds it. Quagmire's plain cascade is robust where unpreconditioned GMRES is not.
 
 ## 4. Which is better?
@@ -97,7 +97,7 @@ This is modest, as IDA found during the early, fast-changing stage of a run. The
 - **Integration.** The same $\mathbf D$ is reused for every upstream integral: discharge, sediment flux (the Yuan et al. deposition sweep), uphill propagation and catchments. All of these could switch to a KSP solve in the same way.
 - **The surrounding model.** Unstructured and spherical meshes, multiple-receiver weights, pit filling and the coupling to underworld3. IDA does not address any of these.
 
-**Recommendation for uwsp.**
+**Recommendation for quagmire3.**
 
 - **Change.** Keep the matrix formulation, but replace the cascade's fixed-point loop in `cumulative_flow` with a PETSc KSP solve: Richardson + block-Jacobi ILU(0), warm-started from the previous result. Keep the cascade as a fallback option.
 - **Gain.** On this mesh: 220 → 14–17 iterations and about 10× less time, with no change in the result.
@@ -105,7 +105,7 @@ This is modest, as IDA found during the early, fast-changing stage of a run. The
 
 **Implemented (2026-11-18), benchmark B6.** `Quagmire(..., flow_solver="ksp")` is now the default; `"cascade"` keeps Quagmire's loop.
 
-- **The solver.** `cumulative_flow` solves $(\mathbf I - \mathbf D)\mathbf a = \mathbf v$ with Richardson + block-Jacobi ILU(0). PETSc options under the prefix `uwsp_flow_` override it.
+- **The solver.** `cumulative_flow` solves $(\mathbf I - \mathbf D)\mathbf a = \mathbf v$ with Richardson + block-Jacobi ILU(0). PETSc options under the prefix `quagmire3_flow_` override it.
 - **Warm starts.** Each quantity is warm-started under its own key: drainage area, each upstream integral, and the discharge and sediment flux of each erosion model. `sp.flow_warm_start = False` turns this off.
 - **Fallback.** If the solve does not converge, it falls back to the cascade; `sp.flow_stats` counts the fallbacks.
 
@@ -122,7 +122,7 @@ The landscape is the same to $10^{-12}$ m.
 
 Building $\mathbf I - \mathbf D$ with MatShift was the first version. It inserts a diagonal into a matrix without one, and was very slow in parallel; it was then built by MatAXPY onto a preallocated identity, and since 2026-11-29 $\mathbf I - \mathbf D^T$ is assembled directly from CSR with the network and transposed.
 
-**Hybrid IDA, local half (2026-11-29), benchmarks B6 and B7.** `Quagmire(..., flow_pc=...)` chooses the block solve: `"topological"` sorts each rank's nodes into flow levels (Kahn's algorithm) and solves its block exactly by one sweep (`uwsp/_flowpc.py`, a PETSc Python preconditioner); `"ilu"` is ILU(0) as above; `"auto"` (default) uses the first on one rank and the second on several.
+**Hybrid IDA, local half (2026-11-29), benchmarks B6 and B7.** `Quagmire(..., flow_pc=...)` chooses the block solve: `"topological"` sorts each rank's nodes into flow levels (Kahn's algorithm) and solves its block exactly by one sweep (`src/quagmire3/flow.py`, a PETSc Python preconditioner); `"ilu"` is ILU(0) as above; `"auto"` (default) uses the first on one rank and the second on several.
 
 | B6 dome, drainage area, 1 rank | ILU(0) | topological |
 |---|---|---|
