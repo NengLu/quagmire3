@@ -38,6 +38,32 @@ cd ~/env/uw3coupling && ./uw python -m pip install --no-build-isolation --no-dep
   when they are missing.
 - **Without installing.** The examples and tests add `src/` to `sys.path`, so they also run from a clone.
 
+### The other surface-process backends: goSPL, Landlab, fastscapelib
+
+underworld3's coupling can also run goSPL, Landlab and fastscapelib (`SurfaceProcess("gospl", surface, ...)`),
+and `examples/Benchmarks_NM` compares quagmire3 with them. `install_backends.sh` installs them into the
+same environment:
+
+```bash
+./install_backends.sh --uw ~/env/uw3coupling              # all three
+./install_backends.sh --uw ~/env/uw3coupling gospl        # only some: gospl, landlab, fastscape
+./install_backends.sh --uw ~/env/uw3coupling --check      # which backends this environment can use
+```
+
+| Option | |
+|---|---|
+| `--uw DIR` | the underworld3 folder (or set `UW3_DIR`); without it, the `python` on PATH (e.g. in `./uw shell`) |
+| `--gospl-src SRC` | a local goSPL checkout or pip URL (default: `git+https://github.com/jcgraciosa/gospl.git@uw3-coupling`) |
+| `--check` | only report, through `available_backends()` |
+| `--uninstall` | remove the named backends |
+
+- **goSPL.** Must be the fork with the coupling patches (`Model.advance`, `setTectonics`); the release on PyPI
+  lacks them, and `--check` says so. It is compiled with meson and needs `gfortran`, from the environment or the
+  system (`sudo apt install gfortran`).
+- **Landlab, fastscapelib.** Wheels from PyPI.
+- **The environment's core stays.** pip is held to the installed numpy, scipy, petsc4py, mpi4py, h5py and sympy
+  by a constraints file.
+
 The package follows the steps of a model:
 
 | Step | Module | What is in it |
@@ -104,6 +130,7 @@ CouplingQuagmire/
 │   ├── IDA_vs_Quagmire.md     # Quagmire's cascade vs IDA; the KSP flow solver
 │   └── figures/               # receiver_rules.png (+ make_receiver_figure.py)
 ├── install.sh                 # installs quagmire3 into an underworld3 environment
+├── install_backends.sh        # installs goSPL, Landlab, fastscapelib there too (the other coupling backends)
 ├── examples/
 │   ├── Tutorial/              # UW3 versions of Quagmire's tutorials Ex2-Ex9 (+ Ex10-12, see below)
 │   ├── WorkedExamples/        # UW3 versions of Quagmire's WorkedExamples WEx1-WEx7 (see below)
