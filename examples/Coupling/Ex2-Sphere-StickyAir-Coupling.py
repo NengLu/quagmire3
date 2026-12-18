@@ -30,7 +30,7 @@ import underworld3 as uw
 sys.path.insert(0, "../../src")   # the folder that holds quagmire3/
 from quagmire3 import Quagmire, ErosionDepositionPrecipitation
 from underworld3.coupling.surface import SurfaceCoupler, StickyAir, LevelSet
-from underworld3.coupling.surface.backends.uwsp import UwspSurface
+from underworld3.coupling.surface.backends.quagmire3 import Quagmire3Surface
 
 R0, R_air, R_inner = 1.0, 1.15, 0.55          # surface, top of the sticky air, core-mantle boundary
 shell_cell = float(os.environ.get("EX_SHELL_CELL", 0.12))     # Stokes mesh size
@@ -98,7 +98,7 @@ continent = 0.02 * sympy.exp(-((ex - 0.9) ** 2 + ey**2 + (ez - 0.2) ** 2) / 0.5*
 sp.set_topography(continent + 1.0e-3 * sympy.sin(9.0 * ex + 1.0) * sympy.cos(7.0 * ey + 2.0) * sympy.cos(5.0 * ez))
 erosion = ErosionDepositionPrecipitation(sp, precipitation=1.0, m=0.5, n=1.0, d=0.0,
                                          erodibility=erodibility, G=deposition_G, uplift=0.0)
-surface = UwspSurface(sp, erosion, kappa=diffusivity, geometry="sphere", radius=R0,
+surface = Quagmire3Surface(sp, erosion, kappa=diffusivity, geometry="sphere", radius=R0,
                       fixed_boundary=False)          # fill_pits="routing"; base level from sp
 
 level_set = LevelSet(h_T)

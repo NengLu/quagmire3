@@ -225,7 +225,7 @@ second order (B4).
 
 The coupling started here as `quagmire3.coupling` and now lives in underworld3 (`underworld3.coupling.surface`),
 which also couples goSPL, FastScape and Landlab. quagmire3 enters it through
-`underworld3.coupling.surface.backends.uwsp.UwspSurface`; `quagmire3.coupling` keeps its names as deprecated aliases.
+`underworld3.coupling.surface.backends.quagmire3.Quagmire3Surface`; `quagmire3.coupling` keeps its names as deprecated aliases.
 
 - **Coupling scheme.** A staggered coupling in which the surface-process model owns a separate, finer, Eulerian surface. The Stokes velocity is averaged over the coupling interval. The topography is advected semi-Lagrangian and uplifted, then eroded and deposited by quagmire3, and fed back to uw3. The feedback is either a sticky-air material swap or ALE (top of the mesh moved to the surface).
 - **Geometry.** Box and sphere.

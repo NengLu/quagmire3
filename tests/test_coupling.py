@@ -400,10 +400,10 @@ def test_H_external_codes():
 
 def test_the_old_names_warn_and_are_underworld3s():
     from underworld3.coupling.surface import SurfaceCoupler
-    from underworld3.coupling.surface.backends.uwsp import UwspSurface
+    from underworld3.coupling.surface.backends.quagmire3 import Quagmire3Surface
     with pytest.warns(DeprecationWarning, match="kappa=diffusivity"):
         surface = cases.box_surface(cell=0.1)
     mesh = cases.tectonic_box(res=(4, 2, 2))
     with pytest.warns(DeprecationWarning, match="SurfaceCoupler"):
         coupler = TectonicSurfaceCoupler(mesh, cases.uniform_velocity((0.0, 0.0, 0.0)), surface, feedback="ale")
-    assert isinstance(surface, UwspSurface) and isinstance(coupler, SurfaceCoupler)
+    assert isinstance(surface, Quagmire3Surface) and isinstance(coupler, SurfaceCoupler)

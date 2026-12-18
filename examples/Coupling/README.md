@@ -19,9 +19,9 @@ Run the examples with `mpiexec -n 4 python Ex1-Box-StickyAir-Coupling.py`. Optio
 
 ```python
 from underworld3.coupling.surface import SurfaceCoupler, StickyAir, ALE, LevelSet
-from underworld3.coupling.surface.backends.uwsp import UwspSurface
+from underworld3.coupling.surface.backends.quagmire3 import Quagmire3Surface
 
-surface = UwspSurface(sp, erosion, kappa=kappa, geometry="box")   # or "sphere", radius=R0
+surface = Quagmire3Surface(sp, erosion, kappa=kappa, geometry="box")   # or "sphere", radius=R0
 coupler = SurfaceCoupler(mesh, v, surface, every=1,               # or feedback=ALE()
                          feedback=StickyAir(swarm, material, air_index=AIR, sediment_index=SEDIMENT))
 for step in range(n_steps):
@@ -30,7 +30,7 @@ for step in range(n_steps):
     coupler.step(dt)          # collective: call it on every rank after every Stokes step
 ```
 
-- **`UwspSurface`** wraps `quagmire3.Quagmire` and its erosion model.
+- **`Quagmire3Surface`** wraps `quagmire3.Quagmire` and its erosion model.
   - `move(v_h, U, dt)`: semi-Lagrangian advection, with departure points at the mid-point of the trajectory (along great circles on the sphere); then `h += U dt`.
   - `erode(dt)`: erosion, deposition and diffusion with adaptive sub-steps; the budget has `eroded`, `deposited`, `filled` and `volume_change`.
   - `fill_pits`: `"routing"` (default) fills pits only on the surface the rivers see, so mass is conserved; `"surface"` fills lakes instantly and reports the volume as `filled`; `False` does not fill.
@@ -48,7 +48,7 @@ The old names, and what they are in underworld3:
 | `TectonicSurfaceCoupler(..., feedback="sticky_air", swarm=, material=, air_index=, sediment_index=)` | `SurfaceCoupler(..., feedback=StickyAir(swarm, material, air_index, sediment_index))` |
 | `TectonicSurfaceCoupler(..., feedback="ale", bottom=)` | `SurfaceCoupler(..., feedback=ALE(bottom))` |
 | `coupler.update_surface_field(var)` | `LevelSet(var)` among the feedback strategies |
-| `UwspSurface(..., diffusivity=, base_level=)` | `backends.uwsp.UwspSurface(..., kappa=)`; the base level comes from the Quagmire |
+| `UwspSurface(..., diffusivity=, base_level=)` | `backends.quagmire3.Quagmire3Surface(..., kappa=)`; the base level comes from the Quagmire |
 | `surface.owned` (graph-local indices) | `surface.topology.owned` (a mask of the mesh's vertices) |
 | budget `filled_after_move` | counted in `filled` |
 | `GoSPLSurface` | `backends.gospl.GosplSurface` |
@@ -81,7 +81,7 @@ All 22 coupling tests pass in serial, and 19 on 2 ranks, where pytest skips the 
 ## Changes to quagmire3 that the parallel tests required
 
 - **Flow routing.** `Quagmire._build_down_neighbour_arrays` breaks ties between equal heights with a coordinate key, not the local node order. Flats and filled lakes then route the same way on any number of ranks.
-- **Pit filling.** `Quagmire.low_points_swamp_fill` numbers catchments by the coordinates of their pits, not by their global dof index, so filled lakes no longer depend on the partition. `UwspSurface` uses swamp fill only: `low_points_local_patch_fill` smooths with a k-nearest-node cloud that is cut at partition seams.
+- **Pit filling.** `Quagmire.low_points_swamp_fill` numbers catchments by the coordinates of their pits, not by their global dof index, so filled lakes no longer depend on the partition. `Quagmire3Surface` uses swamp fill only: `low_points_local_patch_fill` smooths with a k-nearest-node cloud that is cut at partition seams.
 - **Diffusion tolerance.** The hillslope solver uses a tight tolerance (1e-10), so results agree across ranks to round-off.
 
 ## Known limitations

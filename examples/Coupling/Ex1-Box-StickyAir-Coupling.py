@@ -7,7 +7,7 @@
 # as in UWGeodynamics–Badlands).
 #
 # The coupling (underworld3's `SurfaceCoupler` with the `StickyAir` feedback; quagmire3 enters through
-# the `UwspSurface` wrapper), every `every` Stokes steps:
+# the `Quagmire3Surface` wrapper), every `every` Stokes steps:
 #
 # 1. the velocity is sampled at the surface-process (SP) nodes and averaged over the interval;
 # 2. the SP surface is advected horizontally (semi-Lagrangian) and lifted by the vertical velocity;
@@ -33,7 +33,7 @@ import underworld3 as uw
 sys.path.insert(0, "../../src")   # the folder that holds quagmire3/
 from quagmire3 import Quagmire, ErosionDepositionPrecipitation
 from underworld3.coupling.surface import SurfaceCoupler, StickyAir
-from underworld3.coupling.surface.backends.uwsp import UwspSurface
+from underworld3.coupling.surface.backends.quagmire3 import Quagmire3Surface
 
 res = tuple(int(n) for n in os.environ.get("EX_RES", "16,8,10").split(","))   # Stokes elements (x, y, z)
 sp_cell = 0.03               # SP mesh size (finer than the Stokes mesh: 2 / 16 = 0.125)
@@ -98,7 +98,7 @@ sp.set_topography(crust_top + 0.01 * (1.0 - (sx - 1.0) ** 2 - 4.0 * (sy - 0.5) *
                   + 2.0e-3 * sympy.sin(17.0 * sx + 3.0) * sympy.cos(13.0 * sy + 1.0))
 erosion = ErosionDepositionPrecipitation(sp, precipitation=1.0, m=0.5, n=1.0, d=0.0,
                                          erodibility=erodibility, G=deposition_G, uplift=0.0)
-surface = UwspSurface(sp, erosion, kappa=diffusivity, geometry="box")   # fill_pits="routing"
+surface = Quagmire3Surface(sp, erosion, kappa=diffusivity, geometry="box")   # fill_pits="routing"
 
 coupler = SurfaceCoupler(mesh, v, surface, every=every, sync_initial=False, zero_net_flux=True,  # see below
                          feedback=StickyAir(swarm, material, air_index=AIR, sediment_index=SEDIMENT))

@@ -5,7 +5,7 @@ These names forward to it and warn:
 
 * ``TectonicSurfaceCoupler`` is ``SurfaceCoupler`` with a ``StickyAir`` or ``ALE``
   feedback strategy, and its ``update_surface_field`` is the ``LevelSet`` strategy;
-* ``UwspSurface`` is ``underworld3.coupling.surface.backends.uwsp.UwspSurface``,
+* ``UwspSurface`` is ``underworld3.coupling.surface.backends.quagmire3.Quagmire3Surface``,
   whose ``diffusivity`` is called ``kappa``;
 * ``GoSPLSurface`` is ``backends.gospl.GosplSurface``; Badlands is not supported yet.
 

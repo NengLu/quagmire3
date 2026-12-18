@@ -10,7 +10,7 @@ try:
     from underworld3.coupling import surface as _surface
     from underworld3.coupling.surface import transfer as _transfer
     from underworld3.coupling.surface.backends import gospl as _gospl
-    from underworld3.coupling.surface.backends import uwsp as _uwsp
+    from underworld3.coupling.surface.backends import quagmire3 as _quagmire3
 except ImportError as error:
     raise ImportError("quagmire3.coupling forwards to underworld3.coupling.surface, which this underworld3 "
                       "does not have: use an underworld3 with the surface coupling") from error
@@ -41,8 +41,8 @@ class SurfaceInterpolator(_transfer.SurfaceInterpolator):
         return self.apply(self.sp._graph_values(variable))
 
 
-class UwspSurface(_uwsp.UwspSurface):
-    """``underworld3.coupling.surface.backends.uwsp.UwspSurface`` under its old arguments.
+class UwspSurface(_quagmire3.Quagmire3Surface):
+    """``underworld3.coupling.surface.backends.quagmire3.Quagmire3Surface`` under its old arguments.
 
     ``owned`` stays the graph-local index of the owned nodes, as before.
     """
@@ -50,7 +50,8 @@ class UwspSurface(_uwsp.UwspSurface):
     def __init__(self, sp, erosion=None, diffusivity=0.0, geometry="box", radius=None,
                  fixed_boundary=True, fill_pits="routing", max_substep=None, base_level=None,
                  diffusion_tolerance=1.0e-10, order=2):
-        _deprecated("UwspSurface", "underworld3.coupling.surface.backends.uwsp.UwspSurface (kappa=diffusivity)")
+        _deprecated("UwspSurface", "underworld3.coupling.surface.backends.quagmire3.Quagmire3Surface "
+                                  "(kappa=diffusivity)")
         if base_level is not None and base_level != sp.base_level:
             raise ValueError("give the base level to the Quagmire: the surface uses sp.base_level")
         if geometry == "sphere" and radius is None:
@@ -108,7 +109,7 @@ def available_surface_models():
     """``{name: (available, version or reason)}`` under the old names."""
     _deprecated("available_surface_models", "underworld3.coupling.surface.available_backends")
     status = _surface.available_backends()
-    return {"quagmire3": status["uwsp"], "goSPL": status["gospl"], "Badlands": BadlandsSurface.available()}
+    return {"quagmire3": status["quagmire3"], "goSPL": status["gospl"], "Badlands": BadlandsSurface.available()}
 
 
 class TectonicSurfaceCoupler(_surface.SurfaceCoupler):
