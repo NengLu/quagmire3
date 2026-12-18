@@ -32,9 +32,9 @@ cd ~/env/uw3coupling && ./uw python -m pip install --no-build-isolation --no-dep
 
 - **Editable install.** Python reads the package from `src/`, so changes to the code need no reinstall.
 - **`--no-deps`.** Keeps pip from replacing the environment's NumPy, PETSc or mpi4py.
-- **Requirements.** quagmire3 needs an underworld3 with `MeshTopology` and `DelaunayMesh`;
-  `quagmire3.coupling` also needs `underworld3.coupling.surface`. Both are on the branch
-  `feature/surface-coupling` of `jcgraciosa/underworld3`. `install.sh` and `import quagmire3` say so
+- **Requirements.** quagmire3 needs an underworld3 with the compiled plex helpers
+  (`underworld3.utilities._plex_topology`, on its `development` branch); `quagmire3.coupling` also
+  needs `underworld3.coupling.surface`, on the branch `feature/surface-coupling` of `jcgraciosa/underworld3`. `install.sh` and `import quagmire3` say so
   when they are missing.
 - **Without installing.** The examples and tests add `src/` to `sys.path`, so they also run from a clone.
 
@@ -68,7 +68,7 @@ The package follows the steps of a model:
 
 | Step | Module | What is in it |
 |---|---|---|
-| 1. build the surface | `quagmire3.mesh` | meshes from points (underworld3's `DelaunayMesh`), icosahedral points, `lonlat_to_xyz`, `interpolate_points`; GeoTIFF reading/writing and global DEM sampling (`mesh.dem`) |
+| 1. build the surface | `quagmire3.mesh` | meshes from points (`DelaunayMesh`, `SphericalDelaunayMesh`), icosahedral points, the vertex graph (`MeshTopology`), `lonlat_to_xyz`, `interpolate_points`; GeoTIFF reading/writing and global DEM sampling (`mesh.dem`) |
 | 2. rivers | `quagmire3.flow` | `Quagmire`: flow routing, upstream integrals, pit filling, catchments, smoothing; the exact flow-order block solve of its KSP; `ntriw` |
 | 3. surface-process equations | `quagmire3.systems` | `fluvial`: `ErosionDeposition`, `ErosionDepositionPrecipitation`; `hillslope`: `HillslopeDiffusion` (linear, nonlinear, threshold creep) |
 | 4. tectonics | `quagmire3.coupling` | deprecated aliases of `underworld3.coupling.surface` |
@@ -79,10 +79,9 @@ The main names are also at the top: `from quagmire3 import Quagmire, ErosionDepo
 HillslopeDiffusion, RiverNetwork, plot_fields`. Imports go one way, mesh → flow → systems → coupling; analysis
 and vis may use any of them.
 
-- **No stripy.** The mesh comes from `uw.meshing` (gmsh). Cells, the neighbour graph, nodal areas, nodal
-  gradients and boundary nodes are underworld3's `uw.discretisation.MeshTopology` (one layer of overlap).
-  This needs an underworld3 with `MeshTopology` and `uw.meshing.DelaunayMesh`; `quagmire3.coupling` also needs
-  `underworld3.coupling.surface` (both on branch `feature/surface-coupling` of `jcgraciosa/underworld3`).
+- **No stripy.** The mesh comes from `uw.meshing` (gmsh) or from points (`quagmire3.DelaunayMesh`). Cells,
+  the neighbour graph, nodal areas, nodal gradients and boundary nodes are read from the mesh's DMPlex
+  (`quagmire3.mesh.MeshTopology`, one layer of overlap).
 - **UW3 functions where they exist.** MeshVariables for every field, an area-weighted nodal gradient (or
   optionally `uw.systems.Projection`) for the slope,
   `uw.systems.Diffusion` for hillslope diffusion, `uw.function.evaluate` for sympy expressions,
@@ -113,7 +112,9 @@ CouplingQuagmire/
 │   └── quagmire3/
 │       ├── __init__.py
 │       ├── mesh/              # 1. build the surface
-│       │   ├── meshing.py     #    DelaunayMesh helpers, icosahedral points, lonlat_to_xyz, interpolate_points
+│       │   ├── points.py      #    DelaunayMesh, SphericalDelaunayMesh, icosahedral points
+│       │   ├── topology.py    #    MeshTopology: cells, edges, boundary nodes, areas, gradients
+│       │   ├── meshing.py     #    lonlat_to_xyz, interpolate_points, deprecated aliases
 │       │   └── dem.py         #    read/write GeoTIFF, sample global rasters
 │       ├── flow.py            # 2. Quagmire (routing, upstream integrals, pit filling, smoothing),
 │       │                      #    exact flow-order block solve (hybrid IDA), ntriw and neighbour tables

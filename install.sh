@@ -72,10 +72,11 @@ try:
 except ImportError as e:
     sys.exit(f"  underworld3 is not importable here: {e}\n"
              "  run inside './uw shell' of your underworld3 build, or pass --uw <underworld3 folder>")
-missing = [name for name, ok in [
-    ("discretisation.MeshTopology", hasattr(uw.discretisation, "MeshTopology")),
-    ("meshing.DelaunayMesh", hasattr(uw.meshing, "DelaunayMesh")),
-] if not ok]
+try:
+    import underworld3.utilities._plex_topology  # noqa: F401
+    missing = []
+except ImportError:
+    missing = ["utilities._plex_topology"]
 if missing:
     sys.exit(f"  underworld3 at {uw.__file__} lacks {', '.join(missing)}:\n"
              "  build underworld3 from the branch 'feature/surface-coupling' of jcgraciosa/underworld3")

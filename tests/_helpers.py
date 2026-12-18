@@ -6,7 +6,7 @@ All functions are collective (call them on every rank).
 import numpy as np
 import underworld3 as uw
 
-from quagmire3 import Quagmire
+from quagmire3 import DelaunayMesh, Quagmire
 
 
 # ------------------------------------------------------------------ reductions
@@ -74,7 +74,7 @@ def point_surface(x, y, outflow, height=None, **kwargs):
 
     ``height(x, y)`` (numpy) sets the topography; ``kwargs`` go to ``Quagmire``.
     """
-    mesh = uw.meshing.DelaunayMesh(x, y, on_boundary=np.asarray(outflow, dtype=bool), boundary_name="Outflow")
+    mesh = DelaunayMesh(x, y, on_boundary=np.asarray(outflow, dtype=bool), boundary_name="Outflow")
     sp = Quagmire(mesh, **kwargs)
     if height is not None:
         c = np.asarray(sp.topography.coords)

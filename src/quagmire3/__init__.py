@@ -2,9 +2,10 @@ r"""quagmire3: Quagmire surface processes on underworld3.
 
 The package follows the steps of a model:
 
-1. ``quagmire3.mesh`` — build the surface: meshes from points (underworld3's
-   ``DelaunayMesh``), icosahedral points, ``lonlat_to_xyz``, ``interpolate_points``;
-   GeoTIFF reading and writing, global DEM sampling (``mesh.dem``).
+1. ``quagmire3.mesh`` — build the surface: meshes from points (``DelaunayMesh``,
+   ``SphericalDelaunayMesh``), icosahedral points, the vertex graph of a mesh
+   (``MeshTopology``), ``lonlat_to_xyz``, ``interpolate_points``; GeoTIFF reading and
+   writing, global DEM sampling (``mesh.dem``).
 2. ``quagmire3.flow`` — the rivers the models run on: :class:`Quagmire` (flow
    routing, upstream integrals, pit filling, catchments, smoothing), its exact
    flow-order block solve and node-graph helpers (:func:`ntriw`).
@@ -27,9 +28,11 @@ This package was called ``uwsp`` until 2026-12-17; the old name is gone, use ``i
 import underworld3 as _uw
 
 # a development build reports version 0.0.0, so test for the feature instead
-if not hasattr(_uw.discretisation, "MeshTopology"):
-    raise ImportError(f"quagmire3 needs an underworld3 with mesh.topology (underworld3.discretisation.MeshTopology); "
-                      f"the one at {_uw.__file__} has none: update underworld3")
+try:
+    import underworld3.utilities._plex_topology  # noqa: F401
+except ImportError as _error:
+    raise ImportError(f"quagmire3 needs an underworld3 with underworld3.utilities._plex_topology; "
+                      f"the one at {_uw.__file__} has none: update underworld3") from _error
 
 from . import mesh, flow, systems, analysis, vis, coupling  # noqa: E402
 from .mesh import *  # noqa: E402,F401,F403

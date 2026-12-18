@@ -19,7 +19,7 @@ import pytest
 import sympy
 import underworld3 as uw
 
-from quagmire3 import Quagmire, ErosionDepositionPrecipitation
+from quagmire3 import DelaunayMesh, Quagmire, ErosionDepositionPrecipitation
 from quagmire3 import analysis, vis
 from _helpers import noise, fill_pits, shared_path
 
@@ -35,7 +35,7 @@ def _mesh(Lx, Ly, dx, outflow):
     rng = np.random.default_rng(1)
     x = x + np.where(edge, 0.0, rng.uniform(-0.2, 0.2, x.size) * dx)
     y = y + np.where(edge, 0.0, rng.uniform(-0.2, 0.2, y.size) * dx)
-    return uw.meshing.DelaunayMesh(x, y, on_boundary=outflow(x, y, edge), boundary_name="Outflow")
+    return DelaunayMesh(x, y, on_boundary=outflow(x, y, edge), boundary_name="Outflow")
 
 
 @pytest.fixture(scope="module")

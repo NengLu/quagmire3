@@ -62,8 +62,7 @@ def test_coupling_names_are_loaded_on_use():
 
 
 def test_underworld3_has_what_quagmire3_needs():
-    assert hasattr(uw.discretisation, "MeshTopology")
-    assert hasattr(uw.meshing, "DelaunayMesh")
+    importlib.import_module("underworld3.utilities._plex_topology")
     importlib.import_module("underworld3.coupling.surface")
 
 
