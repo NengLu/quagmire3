@@ -35,7 +35,8 @@ def DelaunayMesh(x, y, on_boundary=None, boundary_name="Boundary", refinement=No
     boundary_name : str, default="Boundary"
         Its name in ``mesh.boundaries``. The boundary holds its points and the
         edges joining two of them, so refinement carries it onto their
-        midpoints. ``All_Boundaries`` is the convex hull.
+        midpoints; a chord across the mesh between two hull points is left
+        out. ``All_Boundaries`` is the convex hull.
     refinement : int, optional
         Levels of uniform refinement.
     qdegree : int, default=2
@@ -236,7 +237,8 @@ def _plex_from_triangles(cells, coords, boundary, boundary_name):
     """A DMPlex with every cell on rank 0, its vertices in the order of ``coords``.
 
     The label ``boundary_name`` holds the ``boundary`` vertices and every edge
-    joining two of them.
+    joining two of them, except a chord: an inner edge whose ends are both on
+    the hull, whose midpoint is inside the mesh.
     """
     cdim = coords.shape[1]
     if uw.mpi.rank != 0:
@@ -255,7 +257,14 @@ def _plex_from_triangles(cells, coords, boundary, boundary_name):
     e_start, e_end = plex.getDepthStratum(1)
     edges = np.arange(e_start, e_end)
     ends = closure_points(plex, edges, 0).reshape(-1, 2) - v_start
-    edges = edges[on_boundary[ends].all(axis=1)]
+    # every cell is on this rank, so an edge of one cell is on the hull
+    c_start, c_end = plex.getHeightStratum(0)
+    cells_of = np.bincount(closure_points(plex, np.arange(c_start, c_end), 1).ravel() - e_start,
+                           minlength=e_end - e_start)
+    on_hull = np.zeros_like(on_boundary)
+    on_hull[ends[cells_of == 1].ravel()] = True
+    chord = (cells_of == 2) & on_hull[ends].all(axis=1)
+    edges = edges[on_boundary[ends].all(axis=1) & ~chord]
 
     plex.createLabel(boundary_name)
     points = np.concatenate((v_start + np.flatnonzero(on_boundary), edges)).astype(PETSc.IntType)

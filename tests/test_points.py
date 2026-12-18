@@ -9,9 +9,10 @@ edges and 4F faces. The assertions hold at any rank count.
 
 import numpy as np
 import pytest
-from scipy.spatial import ConvexHull
+from scipy.spatial import ConvexHull, Delaunay
 
 import underworld3 as uw
+from underworld3.utilities.dm_labels import label_stratum_indices
 
 from quagmire3.mesh import DelaunayMesh, SphericalDelaunayMesh, icosahedral_points, mesh_topology
 
@@ -140,3 +141,53 @@ def test_a_regional_set_is_a_disk_on_the_sphere():
     assert _global_sum(top.boundary_vertices("Boundary").size) > 0
     assert np.array_equal(top.boundary_vertices("Boundary"), top.boundary_vertices("All_Boundaries"))
     assert not hasattr(mesh, "_nullspace_rotations") or not mesh._nullspace_rotations
+
+
+def _delaunay_edges(points):
+    """The edges of the points' Delaunay triangulation, and its chords: the edges
+    inside it whose ends are both on its hull."""
+    tri = Delaunay(points)
+    edges = {tuple(sorted(e)) for s in tri.simplices for e in ((s[0], s[1]), (s[1], s[2]), (s[0], s[2]))}
+    on_hull = set(np.unique(tri.convex_hull).tolist())
+    hull = {tuple(sorted(e)) for e in tri.convex_hull}
+    return edges, {e for e in edges - hull if e[0] in on_hull and e[1] in on_hull}
+
+
+def _label_edges(mesh, name):
+    """This rank's edges in the label of the boundary ``name``."""
+    dm = mesh.dm
+    e_start, e_end = dm.getDepthStratum(1)
+    held = label_stratum_indices(dm.getLabel(name), mesh.boundaries[name].value)
+    return np.sort(held[(held >= e_start) & (held < e_end)])
+
+
+@pytest.fixture(scope="module")
+def grid():
+    """A raster, its inside drawn in a little: the four corner cells are then cut by chords."""
+    x, y = (a.ravel() for a in np.meshgrid(np.linspace(0.0, 1.0, 11), np.linspace(0.0, 1.0, 11)))
+    inside = (x > 0.0) & (x < 1.0) & (y > 0.0) & (y < 1.0)
+    points = np.column_stack((x, y))
+    points[inside] = 0.5 + 0.98 * (points[inside] - 0.5)
+    assert len(_delaunay_edges(points)[1]) == 4
+    return points
+
+
+@pytest.mark.parametrize("refinement", [None, 1])
+def test_the_default_boundary_is_the_hull(grid, refinement):
+    """A chord between two hull points is not on the boundary, nor, once refined, its midpoint."""
+    mesh = DelaunayMesh(grid[:, 0], grid[:, 1], refinement=refinement)
+    assert np.array_equal(_label_edges(mesh, "Boundary"), _label_edges(mesh, "All_Boundaries"))
+    top = mesh_topology(mesh)
+    assert np.array_equal(top.boundary_vertices("Boundary"), top.boundary_vertices("All_Boundaries"))
+
+
+def test_refinement_carries_the_chosen_points_onto_the_edges_joining_them(grid):
+    """Refined, the boundary holds the chosen points and the midpoint of every edge that
+    joins two of them, chords excepted."""
+    chosen = grid[:, 0] < 0.25
+    edges, chords = _delaunay_edges(grid)
+    joined = sum(1 for a, b in edges - chords if chosen[a] and chosen[b])
+    mesh = DelaunayMesh(grid[:, 0], grid[:, 1], on_boundary=chosen, boundary_name="West", refinement=1)
+    top = mesh_topology(mesh)
+    held = top.boundary_vertices("West")
+    assert _global_sum(int(top.owned[held].sum())) == int(chosen.sum()) + joined
