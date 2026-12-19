@@ -851,6 +851,42 @@ class Quagmire:
         with self.deform_topography():
             solver.solve(timestep=timestep)
 
+    def update_geometry(self):
+        """Re-read the node positions after the mesh has moved, then rebuild the network (collective).
+
+        For a surface that moves with the material (a Lagrangian surface): move
+        the mesh vertices, keeping the values of the variables at their nodes,
+        then call this. The node graph (which node neighbours which) is kept;
+        the neighbour distances, the nodal areas, the smoothing weights and the
+        flow network are recomputed for the new positions.
+
+        Examples
+        --------
+        >>> for var in mesh.vars.values():                 # values ride with their nodes
+        ...     var.remesh_policy = uw.discretisation.remesh.RemeshPolicy.CARRY
+        >>> mesh.deform(mesh.X.coords + dt * velocity_at_vertices)
+        >>> sp.update_geometry()
+        """
+        mesh_coords = np.asarray(self._mesh.X.coords, dtype=float)
+        on_rank = self._graph.mesh_vertex >= 0
+        coords = np.zeros_like(self._graph.coords)
+        for d in range(coords.shape[1]):
+            column = np.zeros(self.npoints)
+            column[on_rank] = mesh_coords[self._graph.mesh_vertex[on_rank], d]
+            coords[:, d] = self._sync(column)          # overlap vertices from their owners
+        graph = self._graph
+        graph.coords = coords
+        graph._lumped_area = None
+        graph._triangle_geometry = None
+        graph._source_version = self._mesh._mesh_version
+        self.coords = coords
+        # the tie key only orders exact ties; keep it so the network does not flicker as nodes move
+        self._nb_distance = np.linalg.norm(self.coords[self._nb_safe] - self.coords[:, None, :], axis=2)
+        self.area = graph.lumped_area
+        self._build_rbf_weights()
+        self._write_variable(self.nodal_area, self.area)
+        self._rebuild_flow_routing()
+
     def set_topography(self, fn):
         """Set ``topography`` from an expression, MeshVariable or nodal array and rebuild."""
         values = self._graph_values(fn)
