@@ -34,7 +34,7 @@ def surface(x, y):
             + 0.01 * np.cos(2 * np.pi * y / 0.4))
 
 h_S = surface(S.x, S.y)
-P1 = mtri.LinearTriInterpolator(S, h_S)            # the surface model's P1 field
+P1 = mtri.LinearTriInterpolator(S, h_S)            # the LEM's P1 field
 
 fig = plt.figure(figsize=(13, 9.6))
 fig.text(0.012, 0.972, "Different resolutions: a fine LEM mesh on a coarse tectonic-model (TM) mesh", fontsize=13,

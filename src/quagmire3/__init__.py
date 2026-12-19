@@ -13,7 +13,7 @@ The package follows the steps of a model:
    (:class:`ErosionDeposition`, :class:`ErosionDepositionPrecipitation`) and
    ``systems.hillslope`` (:class:`HillslopeDiffusion`).
 4. ``quagmire3.coupling`` — coupling with uw3 tectonics: deprecated aliases of
-   :mod:`underworld3.coupling.surface`.
+   :mod:`underworld3.coupling.lem`.
 5. ``quagmire3.analysis`` — geomorphic analysis of a surface or saved run
    (:class:`ModelOutput`, :class:`RiverNetwork`, :class:`Basins`,
    :class:`SedimentBudget`); ``quagmire3.vis`` — all figures (maps, profiles, globe).

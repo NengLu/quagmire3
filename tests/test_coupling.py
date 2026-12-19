@@ -28,7 +28,7 @@ Plan tests (see examples/Coupling/README.md):
   falls as the coupling interval shrinks;
 * H  goSPL / Badlands: goSPL is underworld3's backend, Badlands not supported yet.
 
-``quagmire3.coupling`` now forwards to ``underworld3.coupling.surface``: these tests run
+``quagmire3.coupling`` now forwards to ``underworld3.coupling.lem``: these tests run
 through its deprecated aliases, so they also check that the aliases keep the old results.
 """
 
@@ -403,11 +403,11 @@ def test_H_external_codes():
 
 
 def test_the_old_names_warn_and_are_underworld3s():
-    from underworld3.coupling.surface import SurfaceCoupler
-    from underworld3.coupling.surface.backends.quagmire3 import Quagmire3Surface
+    from underworld3.coupling.lem import LEMCoupler
+    from underworld3.coupling.lem.backends.quagmire3 import QuagmireModel
     with pytest.warns(DeprecationWarning, match="kappa=diffusivity"):
         surface = cases.box_surface(cell=0.1)
     mesh = cases.tectonic_box(res=(4, 2, 2))
-    with pytest.warns(DeprecationWarning, match="SurfaceCoupler"):
+    with pytest.warns(DeprecationWarning, match="LEMCoupler"):
         coupler = TectonicSurfaceCoupler(mesh, cases.uniform_velocity((0.0, 0.0, 0.0)), surface, feedback="ale")
-    assert isinstance(surface, Quagmire3Surface) and isinstance(coupler, SurfaceCoupler)
+    assert isinstance(surface, QuagmireModel) and isinstance(coupler, LEMCoupler)

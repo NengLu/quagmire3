@@ -1,6 +1,6 @@
-"""Fig 4: the two meshes are partitioned independently; SurfaceInterpolator routes points between them.
+"""Fig 4: the two meshes are partitioned independently; LEMInterpolator routes points between them.
 
-The routing below re-implements transfer.SurfaceInterpolator's rules on a sketch geometry:
+The routing below re-implements transfer.LEMInterpolator's rules on a sketch geometry:
 bounding boxes of each rank's local cells (owned + overlap), candidates = ranks whose box holds the point,
 score = smallest barycentric coordinate in the best local cell, best score wins, ties to the lowest rank.
 """
@@ -85,7 +85,7 @@ np.add.at(TS, (S_own, T_cell_rank[tf(sp[:, 0], sp[:, 1])]), 1)
 fig = plt.figure(figsize=(13, 9.4))
 fig.text(0.012, 0.972, "In parallel: TM and LEM meshes, two partitions, one set of MPI ranks", fontsize=13, weight="bold", color=TXT)
 fig.text(0.012, 0.948, "Each rank owns a piece of the TM mesh AND a different piece of the LEM mesh. "
-         "Sketch with 3 ranks; the routing is SurfaceInterpolator's rules, run on these meshes.", fontsize=9, color=TXT2)
+         "Sketch with 3 ranks; the routing is LEMInterpolator's rules, run on these meshes.", fontsize=9, color=TXT2)
 
 def mesh_panel(rect, title):
     ax = fig.add_axes(rect); ax.set_xlim(-0.07, 2.07); ax.set_ylim(-0.07, 1.07); ax.set_aspect("equal")
@@ -160,7 +160,7 @@ ax.set_ylabel("LEM rank")
 
 # (h) the protocol, as steps
 ax = fig.add_axes([0.02, 0.015, 0.96, 0.17]); ax.set_xlim(0, 1); ax.set_ylim(0, 1); ax.axis("off")
-ax.text(0.0, 0.98, "SurfaceInterpolator(locator, points): built once per set of points, reused every interval",
+ax.text(0.0, 0.98, "LEMInterpolator(locator, points): built once per set of points, reused every interval",
         fontsize=10, weight="bold", color=TXT, va="top")
 steps = [("1  allgather", "each rank's bounding box\nof its local LEM cells"),
          ("2  alltoall", "send each point to the ranks\nwhose box holds it; they\nlocate it: score = min λ"),

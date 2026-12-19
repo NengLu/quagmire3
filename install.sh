@@ -81,7 +81,7 @@ if missing:
     sys.exit(f"  underworld3 at {uw.__file__} lacks {', '.join(missing)}:\n"
              "  build underworld3 from the branch 'feature/surface-coupling' of jcgraciosa/underworld3")
 try:
-    import underworld3.coupling.surface  # noqa: F401
+    import underworld3.coupling.lem  # noqa: F401
     coupling = "yes"
 except ImportError:
     coupling = "no (quagmire3.coupling will not work)"

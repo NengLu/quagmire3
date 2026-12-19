@@ -63,7 +63,7 @@ def test_coupling_names_are_loaded_on_use():
 
 def test_underworld3_has_what_quagmire3_needs():
     importlib.import_module("underworld3.utilities._plex_topology")
-    importlib.import_module("underworld3.coupling.surface")
+    importlib.import_module("underworld3.coupling.lem")
 
 
 def test_the_old_name_is_gone():

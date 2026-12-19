@@ -34,13 +34,13 @@ cd ~/env/uw3coupling && ./uw python -m pip install --no-build-isolation --no-dep
 - **`--no-deps`.** Keeps pip from replacing the environment's NumPy, PETSc or mpi4py.
 - **Requirements.** quagmire3 needs an underworld3 with the compiled plex helpers
   (`underworld3.utilities._plex_topology`, on its `development` branch); `quagmire3.coupling` also
-  needs `underworld3.coupling.surface`, on the branch `feature/surface-coupling` of `jcgraciosa/underworld3`. `install.sh` and `import quagmire3` say so
+  needs `underworld3.coupling.lem`, on the branch `feature/surface-coupling` of `jcgraciosa/underworld3`. `install.sh` and `import quagmire3` say so
   when they are missing.
 - **Without installing.** The examples and tests add `src/` to `sys.path`, so they also run from a clone.
 
 ### The other surface-process backends: goSPL, Landlab, fastscapelib
 
-underworld3's coupling can also run goSPL, Landlab and fastscapelib (`SurfaceProcess("gospl", surface, ...)`),
+underworld3's coupling can also run goSPL, Landlab and fastscapelib (`LEM.create("gospl", LEMBox(...), ...)`),
 and `examples/Benchmarks_NM` compares quagmire3 with them. `install_backends.sh` installs them into the
 same environment:
 
@@ -71,7 +71,7 @@ The package follows the steps of a model:
 | 1. build the surface | `quagmire3.mesh` | meshes from points (`DelaunayMesh`, `SphericalDelaunayMesh`), icosahedral points, the vertex graph (`MeshTopology`), `lonlat_to_xyz`, `interpolate_points`; GeoTIFF reading/writing and global DEM sampling (`mesh.dem`) |
 | 2. rivers | `quagmire3.flow` | `Quagmire`: flow routing, upstream integrals, pit filling, catchments, smoothing; the exact flow-order block solve of its KSP; `ntriw` |
 | 3. surface-process equations | `quagmire3.systems` | `fluvial`: `ErosionDeposition`, `ErosionDepositionPrecipitation`; `hillslope`: `HillslopeDiffusion` (linear, nonlinear, threshold creep) |
-| 4. tectonics | `quagmire3.coupling` | deprecated aliases of `underworld3.coupling.surface` |
+| 4. tectonics | `quagmire3.coupling` | deprecated aliases of `underworld3.coupling.lem` |
 | 5a. analysis | `quagmire3.analysis` | `ModelOutput` / `write_output`, `RiverNetwork` (χ, ksn, profiles), `Basins`, `SedimentBudget` |
 | 5b. figures | `quagmire3.vis` | `maps` (fields, channels, χ / ksn, basins), `profiles` (long profiles, χ plots, slope–area, hypsometry, budgets), `globe` (pyvista) |
 
@@ -121,7 +121,7 @@ CouplingQuagmire/
 │       ├── systems/           # 3. surface-process equations
 │       │   ├── fluvial.py     #    ErosionDeposition, ErosionDepositionPrecipitation
 │       │   └── hillslope.py   #    HillslopeDiffusion
-│       ├── coupling/          # 4. tectonics: aliases of underworld3.coupling.surface
+│       ├── coupling/          # 4. tectonics: aliases of underworld3.coupling.lem
 │       ├── analysis/          # 5a. outputs.py, network.py, basins.py, sediment.py
 │       └── vis/               # 5b. maps.py, profiles.py, globe.py
 ├── data/                      # DEMs used by the examples (ETOPO1, GA 9s DEM of Tasmania, ...)
@@ -223,9 +223,9 @@ second order (B4).
 
 ## Coupling: uw3 tectonics with surface processes
 
-The coupling started here as `quagmire3.coupling` and now lives in underworld3 (`underworld3.coupling.surface`),
+The coupling started here as `quagmire3.coupling` and now lives in underworld3 (`underworld3.coupling.lem`),
 which also couples goSPL, FastScape and Landlab. quagmire3 enters it through
-`underworld3.coupling.surface.backends.quagmire3.Quagmire3Surface`; `quagmire3.coupling` keeps its names as deprecated aliases.
+`underworld3.coupling.lem.backends.quagmire3.QuagmireModel`; `quagmire3.coupling` keeps its names as deprecated aliases.
 
 - **Coupling scheme.** A staggered coupling in which the surface-process model owns a separate, finer, Eulerian surface. The Stokes velocity is averaged over the coupling interval. The topography is advected semi-Lagrangian and uplifted, then eroded and deposited by quagmire3, and fed back to uw3. The feedback is either a sticky-air material swap or ALE (top of the mesh moved to the surface).
 - **Geometry.** Box and sphere.

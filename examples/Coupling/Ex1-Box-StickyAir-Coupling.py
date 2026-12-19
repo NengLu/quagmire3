@@ -6,8 +6,8 @@
 # is fed back to the Stokes model by changing particle materials (sticky air,
 # as in UWGeodynamics–Badlands).
 #
-# The coupling (underworld3's `SurfaceCoupler` with the `StickyAir` feedback; quagmire3 enters through
-# the `Quagmire3Surface` wrapper), every `every` Stokes steps:
+# The coupling (underworld3's `LEMCoupler` with the `StickyAir` feedback; quagmire3 enters through
+# the `QuagmireModel` wrapper), every `every` Stokes steps:
 #
 # 1. the velocity is sampled at the surface-process (SP) nodes and averaged over the interval;
 # 2. the SP surface is advected horizontally (semi-Lagrangian) and lifted by the vertical velocity;
@@ -32,8 +32,8 @@ import underworld3 as uw
 
 sys.path.insert(0, "../../src")   # the folder that holds quagmire3/
 from quagmire3 import Quagmire, ErosionDepositionPrecipitation
-from underworld3.coupling.surface import SurfaceCoupler, StickyAir
-from underworld3.coupling.surface.backends.quagmire3 import Quagmire3Surface
+from underworld3.coupling.lem import LEMCoupler, StickyAir
+from underworld3.coupling.lem.backends.quagmire3 import QuagmireModel
 
 res = tuple(int(n) for n in os.environ.get("EX_RES", "16,8,10").split(","))   # Stokes elements (x, y, z)
 sp_cell = 0.03               # SP mesh size (finer than the Stokes mesh: 2 / 16 = 0.125)
@@ -98,10 +98,10 @@ sp.set_topography(crust_top + 0.01 * (1.0 - (sx - 1.0) ** 2 - 4.0 * (sy - 0.5) *
                   + 2.0e-3 * sympy.sin(17.0 * sx + 3.0) * sympy.cos(13.0 * sy + 1.0))
 erosion = ErosionDepositionPrecipitation(sp, precipitation=1.0, m=0.5, n=1.0, d=0.0,
                                          erodibility=erodibility, G=deposition_G, uplift=0.0)
-surface = Quagmire3Surface(sp, erosion, kappa=diffusivity, geometry="box")   # fill_pits="routing"
+lem = QuagmireModel(sp, erosion, kappa=diffusivity, geometry="box")   # fill_pits="routing"
 
-coupler = SurfaceCoupler(mesh, v, surface, every=every, sync_initial=False, zero_net_flux=True,  # see below
-                         feedback=StickyAir(swarm, material, air_index=AIR, sediment_index=SEDIMENT))
+coupler = LEMCoupler(mesh, v, lem, every=every, sync_initial=False, zero_net_flux=True,  # see below
+                     feedback=StickyAir(swarm, material, air_index=AIR, sediment_index=SEDIMENT))
 
 # initial materials from the SP surface: rock below it, air above
 points = np.asarray(swarm.coords)
@@ -114,7 +114,7 @@ air.array[:, 0, 0] = (np.asarray(material.array[:, 0, 0]) == AIR).astype(float)
 
 # %%
 def plot_surface(title, filename, field=None, cmap="terrain", label="elevation"):
-    coords, h = surface.gather()
+    coords, h = lem.gather()
     values = h if field is None else field
     if uw.mpi.rank == 0:
         fig, ax = plt.subplots(figsize=(9, 4.2))
@@ -134,7 +134,7 @@ def plot_section(title, filename, y0=0.5, half_width=0.06):
     if uw.mpi.size > 1:
         pts = np.vstack(uw.mpi.comm.allgather(pts))
         mat = np.concatenate(uw.mpi.comm.allgather(mat))
-    coords, h = surface.gather()
+    coords, h = lem.gather()
     line = np.abs(coords[:, 1] - y0) < sp_cell
     if uw.mpi.rank == 0:
         colours = {ROCK: "#b08850", AIR: "#dbe9f6", SEDIMENT: "#e6c84f"}
@@ -155,7 +155,7 @@ def plot_section(title, filename, y0=0.5, half_width=0.06):
 
 
 plot_surface("Initial SP surface", "ex1_surface_initial.png")
-h_start = surface.gather()[1]
+h_start = lem.gather()[1]
 
 # %% [markdown]
 # `zero_net_flux=True` removes the area-mean normal velocity at the SP nodes. A material surface over a
@@ -186,12 +186,12 @@ for step in range(n_steps):
 # ## Results
 
 # %%
-coords, h_end = surface.gather()
+coords, h_end = lem.gather()
 plot_surface(f"SP surface after t = {time:.1f}", "ex1_surface_final.png")
 plot_surface("Change of elevation (uplift + erosion + deposition)", "ex1_surface_change.png",
              field=h_end - h_start, cmap="RdBu_r", label="Δh")
-erosion_rate = np.asarray(erosion.erosion_rate.array[:, 0, 0])[surface.topology.owned]
-owned = surface.node_coordinates()
+erosion_rate = np.asarray(erosion.erosion_rate.array[:, 0, 0])[lem.topology.owned]
+owned = lem.node_coordinates()
 if uw.mpi.size > 1:
     erosion_rate = np.concatenate(uw.mpi.comm.allgather(erosion_rate))
     owned = np.vstack(uw.mpi.comm.allgather(owned))

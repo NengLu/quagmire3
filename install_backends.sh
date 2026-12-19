@@ -71,7 +71,7 @@ report() {
     py - "${WANT[@]}" <<'EOF'
 import sys
 try:
-    from underworld3.coupling.surface.backends import available_backends
+    from underworld3.coupling.lem.backends import available_backends
 except ImportError as e:
     sys.exit(f"  underworld3 here has no surface coupling ({e}):\n"
              "  build underworld3 from the branch 'feature/surface-coupling' of jcgraciosa/underworld3")
@@ -166,7 +166,7 @@ say "Checking the backends"
 # run from a neutral folder: a 'gospl' source folder in the current one would shadow the package
 cd "${TMPDIR:-/tmp}"
 if report; then
-    say "Done. Use them with SurfaceProcess(\"gospl\" (or \"landlab\", \"fastscape\"), surface, ...)"
+    say "Done. Use them with LEM.create(\"gospl\" (or \"landlab\", \"fastscape\"), LEMBox(...), ...)"
 else
     fail "some backends are not usable (see above)"
 fi

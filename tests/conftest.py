@@ -14,7 +14,7 @@ The suite follows the steps of the package:
 ``test_analysis.py``            reading output, river networks, basins, sediment budgets,
                                 and the figures
 ``test_coupling.py``            coupling with uw3 tectonics (aliases of
-                                ``underworld3.coupling.surface``)
+                                ``underworld3.coupling.lem``)
 ==============================  =========================================================
 
 Run with ``pytest tests/`` or ``mpiexec -n 2 pytest tests/``.

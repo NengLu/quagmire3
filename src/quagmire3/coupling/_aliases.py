@@ -1,4 +1,4 @@
-"""quagmire3.coupling's old names (formerly ``uwsp.coupling``) over :mod:`underworld3.coupling.surface`."""
+"""quagmire3.coupling's old names (formerly ``uwsp.coupling``) over :mod:`underworld3.coupling.lem`."""
 
 import warnings
 
@@ -7,15 +7,15 @@ import numpy as np
 import underworld3 as uw
 
 try:
-    from underworld3.coupling import surface as _surface
-    from underworld3.coupling.surface import transfer as _transfer
-    from underworld3.coupling.surface.backends import gospl as _gospl
-    from underworld3.coupling.surface.backends import quagmire3 as _quagmire3
+    from underworld3.coupling import lem as _lem
+    from underworld3.coupling.lem import transfer as _transfer
+    from underworld3.coupling.lem.backends import gospl as _gospl
+    from underworld3.coupling.lem.backends import quagmire3 as _quagmire3
 except ImportError as error:
-    raise ImportError("quagmire3.coupling forwards to underworld3.coupling.surface, which this underworld3 "
+    raise ImportError("quagmire3.coupling forwards to underworld3.coupling.lem, which this underworld3 "
                       "does not have: use an underworld3 with the surface coupling") from error
 
-SurfaceModel = _surface.SurfaceModel
+SurfaceModel = _lem.LEM
 
 
 def _deprecated(old, new):
@@ -23,17 +23,17 @@ def _deprecated(old, new):
 
 
 def unit_vectors(points):
-    _deprecated("unit_vectors", "underworld3.coupling.surface.transfer.unit_vectors")
+    _deprecated("unit_vectors", "underworld3.coupling.lem.transfer.unit_vectors")
     return _transfer.unit_vectors(points)
 
 
-class SurfaceInterpolator(_transfer.SurfaceInterpolator):
+class SurfaceInterpolator(_transfer.LEMInterpolator):
     """Values of ``sp``'s graph-local P1 fields at this rank's ``points`` (collective)."""
 
     def __init__(self, sp, points, geometry="box", locator=None):
-        _deprecated("SurfaceInterpolator", "underworld3.coupling.surface.SurfaceInterpolator")
+        _deprecated("SurfaceInterpolator", "underworld3.coupling.lem.LEMInterpolator")
         if locator is None:
-            locator = _transfer.SurfaceLocator(np.asarray(sp.coords), np.asarray(sp._cells), geometry)
+            locator = _transfer.LEMLocator(np.asarray(sp.coords), np.asarray(sp._cells), geometry)
         self.sp = sp
         super().__init__(locator, points)
 
@@ -41,8 +41,8 @@ class SurfaceInterpolator(_transfer.SurfaceInterpolator):
         return self.apply(self.sp._graph_values(variable))
 
 
-class UwspSurface(_quagmire3.Quagmire3Surface):
-    """``underworld3.coupling.surface.backends.quagmire3.Quagmire3Surface`` under its old arguments.
+class UwspSurface(_quagmire3.QuagmireModel):
+    """``underworld3.coupling.lem.backends.quagmire3.QuagmireModel`` under its old arguments.
 
     ``owned`` stays the graph-local index of the owned nodes, as before.
     """
@@ -50,7 +50,7 @@ class UwspSurface(_quagmire3.Quagmire3Surface):
     def __init__(self, sp, erosion=None, diffusivity=0.0, geometry="box", radius=None,
                  fixed_boundary=True, fill_pits="routing", max_substep=None, base_level=None,
                  diffusion_tolerance=1.0e-10, order=2):
-        _deprecated("UwspSurface", "underworld3.coupling.surface.backends.quagmire3.Quagmire3Surface "
+        _deprecated("UwspSurface", "underworld3.coupling.lem.backends.quagmire3.QuagmireModel "
                                   "(kappa=diffusivity)")
         if base_level is not None and base_level != sp.base_level:
             raise ValueError("give the base level to the Quagmire: the surface uses sp.base_level")
@@ -77,13 +77,13 @@ class UwspSurface(_quagmire3.Quagmire3Surface):
         return dh
 
 
-class GoSPLSurface(_gospl.GosplSurface):
-    """``underworld3.coupling.surface.backends.gospl.GosplSurface``."""
+class GoSPLSurface(_gospl.GosplModel):
+    """``underworld3.coupling.lem.backends.gospl.GosplModel``."""
 
     name = "goSPL"
 
     def __init__(self, *args, **kwargs):
-        _deprecated("GoSPLSurface", "underworld3.coupling.surface.backends.gospl.GosplSurface")
+        _deprecated("GoSPLSurface", "underworld3.coupling.lem.backends.gospl.GosplModel")
         super().__init__(*args, **kwargs)
 
     @classmethod
@@ -92,7 +92,7 @@ class GoSPLSurface(_gospl.GosplSurface):
 
 
 class BadlandsSurface:
-    """Badlands is not supported yet; it will come through :mod:`underworld3.coupling.surface`."""
+    """Badlands is not supported yet; it will come through :mod:`underworld3.coupling.lem`."""
 
     name = "Badlands"
 
@@ -102,29 +102,29 @@ class BadlandsSurface:
 
     def __init__(self, *args, **kwargs):
         raise NotImplementedError("Badlands is not supported yet: it will come through "
-                                  "underworld3.coupling.surface")
+                                  "underworld3.coupling.lem")
 
 
 def available_surface_models():
     """``{name: (available, version or reason)}`` under the old names."""
-    _deprecated("available_surface_models", "underworld3.coupling.surface.available_backends")
-    status = _surface.available_backends()
+    _deprecated("available_surface_models", "underworld3.coupling.lem.available_backends")
+    status = _lem.available_backends()
     return {"quagmire3": status["quagmire3"], "goSPL": status["gospl"], "Badlands": BadlandsSurface.available()}
 
 
-class TectonicSurfaceCoupler(_surface.SurfaceCoupler):
-    """``SurfaceCoupler`` with the ``StickyAir`` or ``ALE`` strategy named by ``feedback``."""
+class TectonicSurfaceCoupler(_lem.LEMCoupler):
+    """``LEMCoupler`` with the ``StickyAir`` or ``ALE`` strategy named by ``feedback``."""
 
     def __init__(self, mesh, velocity, surface, feedback="sticky_air", every=1, swarm=None,
                  material=None, air_index=None, sediment_index=None, bottom=None,
                  sample_inset=1.0e-6, sync_initial=True, zero_net_flux=False):
-        _deprecated("TectonicSurfaceCoupler", "underworld3.coupling.surface.SurfaceCoupler")
+        _deprecated("TectonicSurfaceCoupler", "underworld3.coupling.lem.LEMCoupler")
         if feedback == "sticky_air":
             if swarm is None or material is None or air_index is None or sediment_index is None:
                 raise ValueError("sticky_air feedback needs swarm, material, air_index and sediment_index")
-            strategy = _surface.StickyAir(swarm, material, air_index, sediment_index)
+            strategy = _lem.StickyAir(swarm, material, air_index, sediment_index)
         elif feedback == "ale":
-            strategy = _surface.ALE(bottom)
+            strategy = _lem.ALE(bottom)
         else:
             raise ValueError(f"feedback must be 'sticky_air' or 'ale', got {feedback!r}")
         super().__init__(mesh, velocity, surface, feedback=strategy, every=every, sample_inset=sample_inset,
@@ -135,7 +135,7 @@ class TectonicSurfaceCoupler(_surface.SurfaceCoupler):
         """Write the surface height above each node onto ``variable`` (collective); return it."""
         level_set = self._level_sets.get(id(variable))
         if level_set is None:
-            level_set = self._level_sets[id(variable)] = _surface.LevelSet(variable)
+            level_set = self._level_sets[id(variable)] = _lem.LevelSet(variable)
             level_set.attach(self)
         level_set.update()
         return np.array(variable.array[:, 0, 0])

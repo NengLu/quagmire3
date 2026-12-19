@@ -1,18 +1,18 @@
 # Coupling figures: a tectonic model (TM) and a landscape evolution model (LEM)
 
-Made 2026-12-18 from `uw3coupling/coupling/surface/` (coupler.py, transfer.py, protocol.py, placement.py, bridge.py, backends/) and `quagmire3/src/quagmire3/coupling/`.
+Made 2026-12-18 from `uw3coupling/coupling/lem/` (coupler.py, transfer.py, protocol.py, placement.py, bridge.py, backends/) and `quagmire3/src/quagmire3/coupling/`.
 
 Names used here:
 - **TM**: the underworld3 tectonic model.
-- **LEM**: the landscape evolution model, `SurfaceModel` in the code; quagmire3 is its `"uwsp"` backend.
-- **Coupler-TMnLEM**: `SurfaceCoupler` in the code.
+- **LEM**: the landscape evolution model, `LEM` in the code.
+- **Coupler-TMnLEM**: `LEMCoupler` in the code.
 
-The geometry is a sketch (box, synthetic topography, hand-made partitions), not a uw3 run. Fig 4's routing re-implements `SurfaceInterpolator`'s rules (box test, min-barycentric score, ties to the lower rank) on those meshes; real partitions come from PETSc/ParMETIS.
+The geometry is a sketch (box, synthetic topography, hand-made partitions), not a uw3 run. Fig 4's routing re-implements `LEMInterpolator`'s rules (box test, min-barycentric score, ties to the lower rank) on those meshes; real partitions come from PETSc/ParMETIS.
 Scripts: `scripts/` (matplotlib + scipy; run `python3 fig1_architecture.py` etc. from there; figures are written to this folder).
 
 ## 1. Architecture
 
-Coupler-TMnLEM between the TM and the LEM; feedback strategies (StickyAir, LevelSet, ALE; FreeSurface not yet); backend placements (distributed: uwsp/quagmire3, goSPL; root: fastscape, landlab; remote: bridge).
+Coupler-TMnLEM between the TM and the LEM; feedback strategies (StickyAir, LevelSet, ALE; FreeSurface not yet); backend placements (distributed: quagmire3, goSPL; root: fastscape, landlab; remote: bridge).
 
 ![Architecture](fig1_coupling_architecture.png)
 
@@ -30,6 +30,6 @@ Fine LEM mesh (spacing 0.04) on a coarse TM mesh (0.25): LEM → TM by P1 baryce
 
 ## 4. Parallel
 
-Independent partitions of the TM and LEM meshes over the same 3 ranks; overlap cells and bounding boxes; which rank answers each query; communication matrices (distributed, root placement, TM → LEM); the SurfaceInterpolator protocol (allgather boxes → alltoall locate → best-score vote → cache → apply = one alltoall).
+Independent partitions of the TM and LEM meshes over the same 3 ranks; overlap cells and bounding boxes; which rank answers each query; communication matrices (distributed, root placement, TM → LEM); the LEMInterpolator protocol (allgather boxes → alltoall locate → best-score vote → cache → apply = one alltoall).
 
 ![Parallel](fig4_coupling_parallel.png)

@@ -29,8 +29,8 @@ import underworld3 as uw
 
 sys.path.insert(0, "../../src")   # the folder that holds quagmire3/
 from quagmire3 import Quagmire, ErosionDepositionPrecipitation
-from underworld3.coupling.surface import SurfaceCoupler, StickyAir, LevelSet
-from underworld3.coupling.surface.backends.quagmire3 import Quagmire3Surface
+from underworld3.coupling.lem import LEMCoupler, StickyAir, LevelSet
+from underworld3.coupling.lem.backends.quagmire3 import QuagmireModel
 
 R0, R_air, R_inner = 1.0, 1.15, 0.55          # surface, top of the sticky air, core-mantle boundary
 shell_cell = float(os.environ.get("EX_SHELL_CELL", 0.12))     # Stokes mesh size
@@ -98,12 +98,12 @@ continent = 0.02 * sympy.exp(-((ex - 0.9) ** 2 + ey**2 + (ez - 0.2) ** 2) / 0.5*
 sp.set_topography(continent + 1.0e-3 * sympy.sin(9.0 * ex + 1.0) * sympy.cos(7.0 * ey + 2.0) * sympy.cos(5.0 * ez))
 erosion = ErosionDepositionPrecipitation(sp, precipitation=1.0, m=0.5, n=1.0, d=0.0,
                                          erodibility=erodibility, G=deposition_G, uplift=0.0)
-surface = Quagmire3Surface(sp, erosion, kappa=diffusivity, geometry="sphere", radius=R0,
-                      fixed_boundary=False)          # fill_pits="routing"; base level from sp
+lem = QuagmireModel(sp, erosion, kappa=diffusivity, geometry="sphere", radius=R0,
+                    fixed_boundary=False)          # fill_pits="routing"; base level from sp
 
 level_set = LevelSet(h_T)
-coupler = SurfaceCoupler(mesh, v, surface, every=every, sync_initial=False, zero_net_flux=True,  # see below
-                         feedback=(StickyAir(swarm, material, air_index=AIR, sediment_index=SEDIMENT), level_set))
+coupler = LEMCoupler(mesh, v, lem, every=every, sync_initial=False, zero_net_flux=True,  # see below
+                     feedback=(StickyAir(swarm, material, air_index=AIR, sediment_index=SEDIMENT), level_set))
 
 level_set.update()      # the coupler updates h_T after every interval
 points = np.asarray(swarm.coords)
@@ -120,7 +120,7 @@ def lonlat(coords):
 
 
 def plot_map(title, filename, values=None, cmap="terrain", label="height above R0", symmetric=False):
-    coords, h = surface.gather()
+    coords, h = lem.gather()
     values = h if values is None else values
     if uw.mpi.rank == 0:
         lon, lat = lonlat(coords)
@@ -163,7 +163,7 @@ def plot_section(title, filename, half_width=0.04):
 
 
 plot_map("Initial SP surface", "ex2_surface_initial.png")
-h_start = surface.gather()[1]
+h_start = lem.gather()[1]
 
 # %% [markdown]
 # `zero_net_flux=True` removes the area-mean normal velocity at the SP nodes. A material surface over a
@@ -193,7 +193,7 @@ for step in range(n_steps):
 # ## Results
 
 # %%
-coords, h_end = surface.gather()
+coords, h_end = lem.gather()
 plot_map(f"SP surface after t = {time:.1f}", "ex2_surface_final.png")
 plot_map("Change of height (uplift + erosion + deposition)", "ex2_surface_change.png",
          values=h_end - h_start, cmap="RdBu_r", label="Δh", symmetric=True)
