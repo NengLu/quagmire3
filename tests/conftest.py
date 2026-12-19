@@ -6,13 +6,15 @@ The suite follows the steps of the package:
 ``test_import.py``              the package, its six modules, the names at the top
 ``test_mesh.py``                building surfaces (boxes, point clouds, spheres), writing
                                 and reloading them, the mesh helpers
+``test_points.py``              meshes through scattered points, in the plane and on a sphere
+``test_topology.py``            the vertex graph of a mesh: areas, gradients, boundaries, overlap
 ``test_flow.py``                flow routing: drainage, upstream integrals, solvers,
                                 receivers, catchments, pit filling, smoothing
 ``test_surface_processes.py``   fluvial erosion / deposition and hillslope diffusion
 ``test_analysis.py``            reading output, river networks, basins, sediment budgets,
                                 and the figures
 ``test_coupling.py``            coupling with uw3 tectonics (aliases of
-                                ``underworld3.coupling.surface``)
+                                ``underworld3.coupling.lem``)
 ==============================  =========================================================
 
 Run with ``pytest tests/`` or ``mpiexec -n 2 pytest tests/``.

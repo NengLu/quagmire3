@@ -71,13 +71,13 @@ report() {
     py - "${WANT[@]}" <<'EOF'
 import sys
 try:
-    from underworld3.coupling.surface.backends import available_backends
+    from underworld3.coupling.lem.backends import available_backends
 except ImportError as e:
     sys.exit(f"  underworld3 here has no surface coupling ({e}):\n"
              "  build underworld3 from the branch 'feature/surface-coupling' of jcgraciosa/underworld3")
 status = available_backends()
 bad = []
-for name in ["uwsp"] + sys.argv[1:]:
+for name in ["quagmire3"] + sys.argv[1:]:
     ok, reason = status.get(name, (False, "unknown backend"))
     if ok and name == "gospl":
         try:
@@ -86,9 +86,8 @@ for name in ["uwsp"] + sys.argv[1:]:
                 ok, reason = False, reason + ", but without the coupling patches (install the uw3-coupling fork)"
         except Exception as e:  # an import error of one of its dependencies
             ok, reason = False, f"goSPL does not import: {type(e).__name__}: {e}"
-    label = "quagmire3 (uwsp)" if name == "uwsp" else name
-    print(f"  {'ok ' if ok else 'NO '} {label:18s} {reason}")
-    if not ok and name != "uwsp":
+    print(f"  {'ok ' if ok else 'NO '} {name:18s} {reason}")
+    if not ok and name != "quagmire3":
         bad.append(name)
 sys.exit(1 if bad else 0)
 EOF
@@ -167,7 +166,7 @@ say "Checking the backends"
 # run from a neutral folder: a 'gospl' source folder in the current one would shadow the package
 cd "${TMPDIR:-/tmp}"
 if report; then
-    say "Done. Use them with SurfaceProcess(\"gospl\" (or \"landlab\", \"fastscape\"), surface, ...)"
+    say "Done. Use them with LEM.create(\"gospl\" (or \"landlab\", \"fastscape\"), LEMBox(...), ...)"
 else
     fail "some backends are not usable (see above)"
 fi

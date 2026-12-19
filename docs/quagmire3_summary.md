@@ -23,7 +23,7 @@ Further reading:
 
 | Component | Original Quagmire | quagmire3 (uw3) |
 |---|---|---|
-| Mesh | stripy / `create_DMPlex*`, own DMs | any 2-D uw3 mesh: `Annulus`, `UnstructuredSimplexBox`, `StructuredQuadBox`, `SphericalManifold`, `shell.extract_surface()`; point clouds via `mesh_from_points` / `mesh_from_spherical_points` |
+| Mesh | stripy / `create_DMPlex*`, own DMs | any 2-D uw3 mesh: `Annulus`, `UnstructuredSimplexBox`, `StructuredQuadBox`, `SphericalManifold`, `shell.extract_surface()`; point clouds via `DelaunayMesh` / `SphericalDelaunayMesh` |
 | Node graph | `construct_natural_neighbour_cloud` from stripy's `lst` (wrong on every convex-hull node, see §5) | edges read from the DMPlex; a 1-cell-overlap clone of `mesh.dm` holds the graph in parallel |
 | Fields | Quagmire lazy functions | MeshVariables + sympy expressions (`var.sym[0]`, `uw.function.evaluate`) |
 | Nodal area | `_fortran.ntriw` | `quagmire3.ntriw` (same values), `sp.nodal_area` |

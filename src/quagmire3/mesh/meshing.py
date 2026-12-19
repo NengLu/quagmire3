@@ -1,7 +1,8 @@
 """Mesh helpers for surface-process models on underworld3 meshes.
 
-Meshes of scattered points, surface extraction and the output of surface meshes
-are underworld3's: the names that did them in quagmire3 are kept here as deprecated aliases.
+Meshes of scattered points are :mod:`quagmire3.mesh.points`; surface extraction and the
+output of surface meshes are underworld3's. The old names for them are kept here as
+deprecated aliases.
 """
 
 import os
@@ -49,15 +50,15 @@ def write_surface_timestep(mesh, filename, index, outputPath="", meshVars=(), **
 
 
 def mesh_from_points(x, y, bmask=None, refinement=None, qdegree=2, verbose=False):
-    """Deprecated: :func:`underworld3.meshing.DelaunayMesh`, its boundary named ``"Outflow"``.
+    """Deprecated: :func:`quagmire3.DelaunayMesh`, its boundary named ``"Outflow"``.
 
     ``bmask`` is ``True`` on interior points, as in Quagmire: the
-    ``on_boundary`` of underworld3 is its negation.
+    ``on_boundary`` of :func:`~quagmire3.DelaunayMesh` is its negation.
     """
-    import underworld3 as uw
-    _deprecated("mesh_from_points", 'underworld3.meshing.DelaunayMesh(x, y, on_boundary, boundary_name="Outflow")')
-    return uw.meshing.DelaunayMesh(x, y, on_boundary=_boundary(bmask), boundary_name=OUTFLOW,
-                                   refinement=refinement, qdegree=qdegree, verbose=verbose)
+    from .points import DelaunayMesh
+    _deprecated("mesh_from_points", 'quagmire3.DelaunayMesh(x, y, on_boundary, boundary_name="Outflow")')
+    return DelaunayMesh(x, y, on_boundary=_boundary(bmask), boundary_name=OUTFLOW,
+                        refinement=refinement, qdegree=qdegree, verbose=verbose)
 
 
 def lonlat_to_xyz(lon, lat, radius=1.0):
@@ -70,13 +71,12 @@ def lonlat_to_xyz(lon, lat, radius=1.0):
 
 
 def mesh_from_spherical_points(lons, lats, bmask=None, radius=1.0, refinement=None, qdegree=2, verbose=False):
-    """Deprecated: :func:`underworld3.meshing.SphericalDelaunayMesh`, its boundary named ``"Outflow"``."""
-    import underworld3 as uw
+    """Deprecated: :func:`quagmire3.SphericalDelaunayMesh`, its boundary named ``"Outflow"``."""
+    from .points import SphericalDelaunayMesh
     _deprecated("mesh_from_spherical_points",
-                'underworld3.meshing.SphericalDelaunayMesh(lons, lats, radius, on_boundary, boundary_name="Outflow")')
-    return uw.meshing.SphericalDelaunayMesh(lons, lats, radius=radius, on_boundary=_boundary(bmask),
-                                            boundary_name=OUTFLOW, refinement=refinement, qdegree=qdegree,
-                                            verbose=verbose)
+                'quagmire3.SphericalDelaunayMesh(lons, lats, radius, on_boundary, boundary_name="Outflow")')
+    return SphericalDelaunayMesh(lons, lats, radius=radius, on_boundary=_boundary(bmask), boundary_name=OUTFLOW,
+                                 refinement=refinement, qdegree=qdegree, verbose=verbose)
 
 
 def interpolate_points(points, values, mesh_coords, method="nearest"):
@@ -126,10 +126,3 @@ def read_surface_field(variable, filename, data_name=None):
     name, saved, index = match.groups()
     variable.read_timestep(name, data_name or saved, int(index), outputPath=os.path.dirname(filename))
     return variable
-
-
-def icosahedral_points(level, include_face_points=False, rotate=True):
-    """Deprecated: :func:`underworld3.meshing.icosahedral_points`."""
-    import underworld3 as uw
-    _deprecated("icosahedral_points", "underworld3.meshing.icosahedral_points")
-    return uw.meshing.icosahedral_points(level, include_face_points=include_face_points, rotate=rotate)

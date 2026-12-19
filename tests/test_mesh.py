@@ -236,7 +236,3 @@ def test_deprecated_mesh_aliases_still_work():
         mesh = quagmire3.mesh_from_points(xy[:, 0], xy[:, 1], bmask=bmask)
     sp = Quagmire(mesh, downhill_neighbours=1)
     assert gsum((~np.asarray(sp.bmask))[sp._owned]) == len(ring)
-    with pytest.warns(DeprecationWarning, match="icosahedral_points"):
-        points = quagmire3.icosahedral_points(2)
-    assert points.shape == (162, 3)                                   # 10 * 4**2 + 2
-    assert np.array_equal(points, uw.meshing.icosahedral_points(2))

@@ -1,4 +1,4 @@
-"""Fig 2: one coupling interval (SurfaceCoupler.step), and what move / erode do to a profile."""
+"""Fig 2: one coupling interval (LEMCoupler.step), and what move / erode do to a profile."""
 import numpy as np
 import matplotlib.pyplot as plt
 from style import *
@@ -6,7 +6,7 @@ from style import *
 fig = plt.figure(figsize=(13, 8.0))
 fig.text(0.012, 0.965, "One coupling interval: a TM step, then a sub-stepped LEM step", fontsize=13,
          weight="bold", color=TXT)
-fig.text(0.012, 0.938, "Coupler-TMnLEM (SurfaceCoupler(mesh, velocity, surface, feedback, every=1)): .step(dt) after each TM step",
+fig.text(0.012, 0.938, "Coupler-TMnLEM (LEMCoupler(mesh, velocity, lem, feedback, every=1)): .step(dt) after each TM step",
          fontsize=9, color=TXT2)
 
 # ---------------- (a) timeline
