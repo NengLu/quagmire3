@@ -1,4 +1,4 @@
-"""Fig 1: what talks to what in underworld3.coupling.surface."""
+"""Fig 1: what talks to what in underworld3.coupling.lem."""
 import matplotlib.pyplot as plt
 from style import *
 
@@ -7,13 +7,13 @@ ax = fig.add_axes([0.01, 0.01, 0.98, 0.93])
 ax.set_xlim(0, 1); ax.set_ylim(0, 0.93); ax.axis("off")
 fig.text(0.012, 0.955, "How underworld3 couples a tectonic model (TM) to a landscape evolution model (LEM)",
          fontsize=13, weight="bold", color=TXT)
-fig.text(0.012, 0.925, "underworld3.coupling.surface (branch feature/surface-coupling) — Coupler-TMnLEM is SurfaceCoupler in the code, LEM is SurfaceModel; quagmire3 is the \"uwsp\" backend",
+fig.text(0.012, 0.925, "underworld3.coupling.lem (branch feature/surface-coupling) — Coupler-TMnLEM is LEMCoupler in the code",
          fontsize=9, color=TXT2)
 
 # --- columns
 ax.text(0.02, 0.885, "TECTONIC MODEL, TM  (underworld3)", fontsize=9, weight="bold", color=TXT2)
 ax.text(0.375, 0.885, "Coupler-TMnLEM", fontsize=9, weight="bold", color=TXT2)
-ax.text(0.70, 0.885, "LEM  (SurfaceModel protocol)", fontsize=9, weight="bold", color=TXT2)
+ax.text(0.70, 0.885, "LEM  (protocol)", fontsize=9, weight="bold", color=TXT2)
 
 box(ax, 0.02, 0.69, 0.265, 0.17,
     "Stokes solve on the tectonic mesh\n(box 3-D, 2-D (x, z), or spherical shell)\n\nvelocity v: MeshVariable, sympy\nexpression or callable",
@@ -35,10 +35,10 @@ box(ax, 0.36, 0.55, 0.275, 0.31,
     fc="#fafafa", ec="#8c8c8c", ha="left", fs=8.4)
 
 box(ax, 0.705, 0.69, 0.28, 0.17,
-    "SurfaceProcess(backend, surface, rivers, hillslope)\n\nsurface: BoxSurface · SphereSurface · StripSurface\nrivers: StreamPower  E = K Pᵈ Qᵐ Sⁿ, deposition G\nhillslope: HillslopeDiffusion  ∂h/∂t = κ∇²h",
+    "LEM.create(backend, domain, rivers, hillslope)\n\ndomain: LEMBox · LEMSphere · LEMStrip\nrivers: FluvialProcess  E = K Pᵈ Qᵐ Sⁿ, deposition G\nhillslope: HillslopeDiffusion  ∂h/∂t = κ∇²h",
     fc="#fff4ec", ec="#f7b58f", fs=8.2)
 box(ax, 0.705, 0.50, 0.28, 0.15,
-    "LEM (SurfaceModel): owns the topography h\n• move(v_h, uplift, dt): semi-Lagrangian, 2nd-order\n   departure points, + uplift; base level fixed\n• erode(dt) → Δh_SP and a volume budget\n• elevation_at(points) via SurfaceInterpolator",
+    "LEM: owns the topography h\n• move(v_h, uplift, dt): semi-Lagrangian, 2nd-order\n   departure points, + uplift; base level fixed\n• erode(dt) → Δh_SP and a volume budget\n• elevation_at(points) via LEMInterpolator",
     fc="#fff4ec", ec="#f7b58f", ha="left", fs=8.2)
 
 # arrows between columns
@@ -67,9 +67,9 @@ arrow(ax, (0.4975, 0.55), (0.4975, 0.43), color="#555555", lw=1.3)
 
 # --- placements / backends
 ax.text(0.02, 0.255, "BACKENDS AND WHERE THEY RUN  (placement)", fontsize=9, weight="bold", color=TXT2)
-pl = [("distributed", "uwsp  (quagmire3)", "MeshSurface: the LEM on an underworld3 mesh\n(UnstructuredSimplexBox / SphericalManifold),\npartitioned by uw3 over all ranks; ghosts via\nlocalToGlobal / globalToLocal"),
+pl = [("distributed", "quagmire3", "MeshLEM: the LEM on an underworld3 mesh\n(UnstructuredSimplexBox / SphericalManifold),\npartitioned by uw3 over all ranks; ghosts via\nlocalToGlobal / globalToLocal"),
       ("distributed", "gospl", "goSPL partitions its own DMPlex (ParMETIS)\nover COMM_WORLD: every rank runs a piece"),
-      ("root", "fastscape · landlab", "RootSurface: serial engine on rank 0; rank 0\nowns every LEM node, all transfer queries\nare sent to rank 0"),
+      ("root", "fastscape · landlab", "RootLEM: serial engine on rank 0; rank 0\nowns every LEM node, all transfer queries\nare sent to rank 0"),
       ("remote", "any engine, other Python", "EngineClient on rank 0 ↔ bridge.py serve\n(Unix socket / 127.0.0.1, HMAC key, JSON +\nraw array frames, no pickle)")]
 for i, (kind, name, body) in enumerate(pl):
     x = 0.02 + i * 0.245

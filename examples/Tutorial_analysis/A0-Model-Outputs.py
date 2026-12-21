@@ -40,7 +40,7 @@ import numpy as np
 import sympy
 import matplotlib.pyplot as plt
 import underworld3 as uw
-from quagmire3 import Quagmire, ErosionDepositionPrecipitation, plot_fields
+from quagmire3 import DelaunayMesh, Quagmire, ErosionDepositionPrecipitation, plot_fields
 from quagmire3 import analysis
 
 output_path = "output_A0"
@@ -54,7 +54,7 @@ if uw.mpi.rank == 0:
 #
 # A raster of points 500 m apart, jittered by up to 20 % of the spacing inside
 # so that the Delaunay triangles are irregular, then meshed with
-# `uw.meshing.DelaunayMesh`. The nodes flagged `on_boundary` form the
+# `quagmire3.DelaunayMesh`. The nodes flagged `on_boundary` form the
 # `"Outflow"` boundary, which `Quagmire` uses as base level.
 
 # %%
@@ -67,7 +67,7 @@ def point_mesh(Lx, Ly, dx, outflow, seed=1):
     x = x + np.where(edge, 0.0, rng.uniform(-0.2, 0.2, x.size) * dx)
     y = y + np.where(edge, 0.0, rng.uniform(-0.2, 0.2, y.size) * dx)
     on_boundary = outflow(x, y, edge)
-    mesh = uw.meshing.DelaunayMesh(x, y, on_boundary=on_boundary, boundary_name="Outflow")
+    mesh = DelaunayMesh(x, y, on_boundary=on_boundary, boundary_name="Outflow")
     return mesh
 
 

@@ -289,7 +289,7 @@ def plot_basins(basins, ax=None, scale=1.0, labels=True, cmap="tab20"):
 def to_points(sp, field, points):
     """Nodal values of ``field`` at the input ``points`` of a point-cloud mesh.
 
-    The meshes from :func:`underworld3.meshing.DelaunayMesh` do not keep the input point
+    The meshes from :func:`quagmire3.DelaunayMesh` do not keep the input point
     order (and are distributed in parallel). This gathers the nodal values of
     ``field`` from every rank and returns the value of the node each of
     ``points`` sits on, so results can be put back on the raster the points

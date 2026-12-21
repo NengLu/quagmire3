@@ -7,7 +7,7 @@ This module rebuilds that machinery on top of an underworld3 mesh:
 
 * the mesh comes from :mod:`underworld3.meshing` (gmsh), not from stripy;
 * the node graph, cell table, nodal areas, nodal gradient and boundary nodes
-  are underworld3's (:class:`underworld3.discretisation.MeshTopology`);
+  are read from the mesh's DMPlex (:class:`quagmire3.mesh.MeshTopology`);
 * fields are :class:`underworld3.discretisation.MeshVariable` objects, so every
   result can be used directly in sympy expressions (``var.sym``), in
   :func:`underworld3.function.evaluate`, and in underworld3 solvers;
@@ -61,14 +61,15 @@ from mpi4py import MPI
 
 import underworld3 as uw
 
+from .mesh.topology import MeshTopology, mesh_topology
+
 __all__ = ["Quagmire", "FlowLevels", "TopologicalBlockPC", "natural_neighbour_table", "ntriw"]
 
 
 # =============================================================== node-graph layout
 #
 # Quagmire's node-graph layout and its ``ntriw``. The vertex graph itself (cells,
-# edges, areas, gradients, boundary vertices) is underworld3's
-# :class:`underworld3.discretisation.MeshTopology`.
+# edges, areas, gradients, boundary vertices) is :class:`quagmire3.mesh.MeshTopology`.
 
 def natural_neighbour_table(edges, npoints):
     """Pack the edge graph into Quagmire's natural-neighbour layout.
@@ -289,7 +290,7 @@ class Quagmire:
     outflow_boundaries : sequence of str, optional
         Names of the mesh boundaries (``mesh.boundaries``) through which water
         and sediment may leave. Default: the ``Outflow`` boundary of a mesh
-        built from points (:func:`underworld3.meshing.DelaunayMesh`), otherwise every
+        built from points (:func:`quagmire3.DelaunayMesh`), otherwise every
         external boundary. Nodes on the
         remaining boundaries are treated as interior, so a pit there is a low
         point rather than an outflow. A closed surface (``SphericalManifold``)
@@ -485,13 +486,13 @@ class Quagmire:
         Flow routing needs the *complete* neighbourhood of every owned node.
         The solver DM is not overlapped, so a node on a partition seam does not
         see the cells beyond it. The graph therefore lives on
-        :class:`underworld3.discretisation.MeshTopology` with ``overlap=1``, a
+        :class:`quagmire3.mesh.MeshTopology` with ``overlap=1``, a
         clone of the mesh DM with one P1 dof per vertex, as Quagmire used an
         overlapped DM. Graph node ``i`` is vertex ``i`` of that topology.
         """
         mesh = self._mesh
 
-        self._graph = uw.discretisation.MeshTopology(mesh, overlap=1)
+        self._graph = MeshTopology(mesh, overlap=1)
         dm = self._graph.dm
         self.dm = dm
         self.gvec = dm.createGlobalVector()
@@ -537,7 +538,7 @@ class Quagmire:
         if self._outflow_boundaries is not None:
             outflow = list(self._outflow_boundaries)
         elif "Outflow" in names:
-            # point-cloud meshes (underworld3.meshing.DelaunayMesh): the bmask=False nodes
+            # point-cloud meshes (quagmire3.DelaunayMesh): the bmask=False nodes
             outflow = ["Outflow"]
         else:
             outflow = ["All_Boundaries"] if "All_Boundaries" in names else []
@@ -900,7 +901,7 @@ class Quagmire:
         Use it with ``sp.topography.coords`` for plotting, e.g.
         ``plt.tripcolor(x, y, sp.simplices, sp.topography.array[:, 0, 0])``.
         """
-        return self._mesh.topology.cells
+        return mesh_topology(self._mesh).cells
 
     def node_neighbours(self, node):
         """Edge neighbours of a node, both as local dofs of the P1 mesh variables."""
