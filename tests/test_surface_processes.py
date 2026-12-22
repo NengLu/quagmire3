@@ -22,9 +22,9 @@ import sympy
 import underworld3 as uw
 
 from quagmire3 import Quagmire, ErosionDeposition, ErosionDepositionPrecipitation, HillslopeDiffusion
-from _helpers import gsum, gmax, hex_points, point_surface, gather
+from _helpers import gsum, gmax, hex_points, point_surface, gather, volume
 
-pytestmark = pytest.mark.level_1
+pytestmark = [pytest.mark.level_1, pytest.mark.tier_b]
 
 
 @pytest.fixture(scope="module")
@@ -146,17 +146,15 @@ def _bump():
     return sp
 
 
-def _volume(sp):
-    return gsum(sp._graph_values(sp.topography)[sp._owned] * sp.area[sp._owned])
-
-
 def test_hillslope_diffusion_is_a_diffusion_solver():
     sp_a, sp_b = _bump(), _bump()
     hill = HillslopeDiffusion(sp_a, diffusivity=1.0e-2)
     manual = uw.systems.Diffusion(sp_b.mesh, sp_b.topography, theta=0.5)
     manual.constitutive_model = uw.constitutive_models.DiffusionModel
     manual.constitutive_model.Parameters.diffusivity = 1.0e-2
-    v0 = _volume(sp_a)
+    # at the default 1e-4 the volume drifts ~1e-6 and the drift depends on the partition
+    hill.solver.tolerance = manual.tolerance = 1.0e-10
+    v0 = volume(sp_a)
     dt = hill.estimate_dt()
     for _ in range(5):
         hill.solve(timestep=dt)
@@ -164,7 +162,7 @@ def test_hillslope_diffusion_is_a_diffusion_solver():
     a = np.asarray(sp_a.topography.array[:, 0, 0])
     assert np.allclose(a, np.asarray(sp_b.topography.array[:, 0, 0]), atol=1e-10)
     assert gmax(a) < 0.99                                     # the bump spreads ...
-    assert _volume(sp_a) == pytest.approx(v0, rel=1e-6)       # ... and keeps its volume (closed boundaries)
+    assert volume(sp_a) == pytest.approx(v0, rel=1e-9)       # ... and keeps its volume (closed boundaries)
     assert np.allclose(hill.diffusivity(), 1.0e-2)
 
 
@@ -181,9 +179,9 @@ def test_slope_dependent_hillslope_laws(law):
     assert np.allclose(kappa, expected, rtol=1e-12)
     linear = _bump()
     HillslopeDiffusion(linear, diffusivity=1.0e-3).solve(timestep=1.0)
-    v0 = _volume(sp)
+    v0 = volume(sp)
     hill.solve(timestep=1.0)
-    assert _volume(sp) == pytest.approx(v0, rel=1e-5)
+    assert volume(sp) == pytest.approx(v0, rel=1e-5)
     assert gmax(sp.topography.array[:, 0, 0]) < gmax(linear.topography.array[:, 0, 0]) - 1e-3   # faster on steep slopes
     hill.kappa_0.sym = 2.0e-3                                 # parameters are uw.expressions
     assert hill.diffusivity().min() > kappa.min()

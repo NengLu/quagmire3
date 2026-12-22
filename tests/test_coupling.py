@@ -33,8 +33,6 @@ through its deprecated aliases, so they also check that the aliases keep the old
 """
 
 import os
-import shutil
-import subprocess
 import sys
 
 import numpy as np
@@ -48,10 +46,11 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 
 import coupling_cases as cases  # noqa: E402
+from _helpers import run_mpi  # noqa: E402
 from quagmire3.coupling import (SurfaceInterpolator, TectonicSurfaceCoupler, GoSPLSurface,  # noqa: E402
                            BadlandsSurface, available_surface_models)
 
-pytestmark = [pytest.mark.level_2, pytest.mark.filterwarnings("ignore::DeprecationWarning")]
+pytestmark = [pytest.mark.level_2, pytest.mark.tier_b, pytest.mark.filterwarnings("ignore::DeprecationWarning")]
 
 
 def _gmax(value):
@@ -214,28 +213,18 @@ def test_C_volume_balance_ale_mesh():
 # ----------------------------------------------------------------- D parallel invariance
 
 
-def _mpiexec():
-    return shutil.which("mpiexec") or shutil.which("mpirun")
-
-
 @pytest.mark.skipif(uw.mpi.size > 1, reason="spawns its own MPI runs")
 # box_flat: on a plain flat to round-off, round-off decides where water drains and the pit fill amplifies
 # it ~1e5; heights there differ by up to 1.5e-3 between rank counts, but their mean agrees to ~4e-6
 @pytest.mark.parametrize("case,tolerance,mean_tolerance",
                          [("box", 1.0e-8, 1.0e-8), ("sphere", 1.0e-12, 1.0e-12), ("box_flat", 5.0e-3, 1.0e-5)])
 def test_D_parallel_invariance(case, tolerance, mean_tolerance, tmp_path):
-    launcher = _mpiexec()
-    if launcher is None:
-        pytest.skip("no mpiexec")
     results = {}
     for ranks in (1, 2, 4):
         out = tmp_path / f"{case}_{ranks}.npz"
-        cmd = [launcher, "-n", str(ranks), sys.executable, os.path.join(HERE, "coupling_parallel_case.py"),
-               case, str(out)]
-        run = subprocess.run(cmd, capture_output=True, text=True, timeout=1200,
-                             env={**os.environ, "UW_NO_USAGE_METRICS": "1"})
-        assert run.returncode == 0, run.stderr[-3000:]
+        run_mpi(ranks, "coupling_parallel_case.py", case, str(out))
         results[ranks] = np.load(out)
+        assert results[ranks]["ranks"] == ranks          # not N separate serial runs
     for ranks in (2, 4):
         assert np.array_equal(results[1]["c"], results[ranks]["c"])
         assert np.abs(results[1]["h"] - results[ranks]["h"]).max() < tolerance

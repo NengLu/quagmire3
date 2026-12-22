@@ -15,13 +15,21 @@ The suite follows the steps of the package:
                                 and the figures
 ``test_coupling.py``            coupling with uw3 tectonics (aliases of
                                 ``underworld3.coupling.lem``)
+``test_parallel.py``            a standalone run on 1, 2 and 4 ranks; a river across ranks
+                                (launches ``parallel_case.py``)
+``test_benchmarks.py``          known answers: convergence rate, spherical harmonics,
+                                stream power with n != 1, budgets over 100 steps
 ==============================  =========================================================
 
-Run with ``pytest tests/`` or ``mpiexec -n 2 pytest tests/``.
+Run with ``scripts/test.sh`` (each file in its own process; ``--p 2`` adds a 2-rank run).
+Every test needs one level (1 quick, 2 integration, 3 physics) and one tier (a trusted,
+b validated, c reported but never gating), as in underworld3.
 """
 
 import os
 import sys
+
+import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 for path in (os.path.join(HERE, "..", "src"), HERE):
@@ -29,7 +37,22 @@ for path in (os.path.join(HERE, "..", "src"), HERE):
         sys.path.insert(0, path)
 
 
+LEVELS = ("level_1", "level_2", "level_3")
+TIERS = ("tier_a", "tier_b", "tier_c")
+
+
 def pytest_configure(config):
-    for marker in ("level_1", "level_2", "level_3", "tier_a", "tier_b", "tier_c"):
+    for marker in LEVELS + TIERS:
         config.addinivalue_line("markers", f"{marker}: underworld3 test classification")
     config.addinivalue_line("markers", "serial: runs on one process only (skipped in parallel)")
+
+
+def pytest_collection_modifyitems(config, items):
+    """Every test needs exactly one level and one tier: test.sh selects on them."""
+    bad = []
+    for item in items:
+        names = {m.name for m in item.iter_markers()}
+        if len(names & set(LEVELS)) != 1 or len(names & set(TIERS)) != 1:
+            bad.append(item.nodeid)
+    if bad:
+        raise pytest.UsageError("tests need one level_* and one tier_* marker:\n  " + "\n  ".join(bad))

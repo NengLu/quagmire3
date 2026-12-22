@@ -10,7 +10,7 @@ import underworld3 as uw
 
 import quagmire3
 
-pytestmark = pytest.mark.level_1
+pytestmark = [pytest.mark.level_1, pytest.mark.tier_b]
 
 STEPS = ["mesh", "flow", "systems", "coupling", "analysis", "vis"]
 
@@ -75,9 +75,25 @@ def test_the_old_name_is_gone():
 def test_import_does_not_load_plotting_libraries():
     """matplotlib, cartopy, pyvista and pandas are imported only by the functions that need them."""
     src = os.path.join(os.path.dirname(__file__), "..", "src")
-    code = ("import sys, quagmire3; "
-            "print([m for m in ('matplotlib.pyplot', 'cartopy', 'pyvista', 'pandas') if m in sys.modules])")
+    # A finder that records imports asked for by quagmire3 itself, not a look in sys.modules:
+    # underworld3 may load these, and a quagmire3 try/except ImportError would hide a block.
+    code = """
+import sys
+BLOCKED = ("matplotlib.pyplot", "cartopy", "pyvista", "pandas")
+asked = []
+class Block:
+    def find_spec(self, name, path=None, target=None):
+        if name in BLOCKED or name.split(".")[0] in BLOCKED:
+            f = sys._getframe(1)
+            while f and f.f_globals.get("__name__", "").startswith(("importlib", "_frozen_importlib")):
+                f = f.f_back
+            if f and f.f_globals.get("__name__", "").startswith("quagmire3"):
+                asked.append(name)
+            raise ImportError(name)
+sys.meta_path.insert(0, Block())
+import quagmire3
+assert not asked, asked
+"""
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([src, os.environ.get("PYTHONPATH", "")]))
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=600)
     assert out.returncode == 0, out.stderr[-2000:]
-    assert out.stdout.strip().splitlines()[-1] == "[]"

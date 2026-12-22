@@ -1,0 +1,63 @@
+name: tests
+
+# Build underworld3 from its pixi.lock, then run scripts/test.sh, as underworld3's own CI does.
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+  workflow_dispatch:
+
+# A new push supersedes the run before it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  # quagmire3 needs underworld3.coupling.lem, which is not in underworld3 development yet;
+  # switch to underworldcode/underworld3 development once it is merged.
+  UW3_REPOSITORY: jcgraciosa/underworld3
+  UW3_REF: feature/surface-coupling
+  # Some runners advertise an InfiniBand device MPI_Init cannot open (underworld3 #461/#528).
+  UCX_TLS: tcp,sm,self
+  UW_NO_USAGE_METRICS: "1"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: quagmire3
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.UW3_REPOSITORY }}
+          ref: ${{ env.UW3_REF }}
+          path: underworld3
+
+      - uses: prefix-dev/setup-pixi@v0.9.4
+        with:
+          manifest-path: underworld3/pixi.toml
+          environments: dev
+          activate-environment: dev
+          frozen: true
+          cache: true
+
+      - name: Build underworld3
+        working-directory: underworld3
+        run: pixi run -e dev build
+
+      # With its extras: underworld3's environment has no pandas, cartopy or rasterio, and the
+      # tests of to_dataframe, plot_global_fields and write_geotiff would otherwise skip.
+      - name: Install quagmire3 and its optional libraries (not editable)
+        run: python -m pip install --no-build-isolation "./quagmire3[plotting,dem,analysis]"
+
+      # A crash inside a compiled module kills pytest before it prints anything; this shows where.
+      - name: Import smoke test
+        run: python -u -X faulthandler -c "import underworld3, quagmire3; print('import OK', underworld3.__version__)"
+
+      - name: Run tests
+        working-directory: quagmire3
+        run: ./scripts/test.sh --p 2

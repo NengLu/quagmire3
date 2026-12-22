@@ -139,17 +139,20 @@ CouplingQuagmire/
 │   ├── Coupling/              # uw3 Stokes coupled with quagmire3: box and sphere (see below)
 │   ├── Benchmarks/            # B1-B7: routing, pit filling, catchments, surface processes, slope rules, flow solver, rebuild cost
 │   ├── Benchmarks_NM/         # NM1-NM7: quagmire3 vs fastscapelib / Landlab / goSPL / analytic; LEM_comparison.md
-│   └── Tutorial_analysis/     # A0-A4: quagmire3.analysis on model output: read, chi / ksn, basins, sedimentation
+│   ├── Tutorial_analysis/     # A0-A4: quagmire3.analysis on model output: read, chi / ksn, basins, sedimentation
+│   └── Scaling/               # parallel scaling runs (timings, figure script)
 ├── locallog/                  # a summary of each set of changes
-└── tests/                     # one file per step (pytest tests/, also mpiexec -n 2)
+├── scripts/test.sh            # runs the tests file by file (--p N: again on N ranks); CI runs it
+└── tests/                     # one file per step; every test has a level and a tier
     ├── test_import.py         # the package, its modules, the names at the top
     ├── test_mesh.py           # building surfaces, writing and reloading them, mesh helpers
     ├── test_flow.py           # drainage, upstream integrals, solvers, receivers, catchments, pits, smoothing
     ├── test_surface_processes.py   # fluvial erosion / deposition, hillslope diffusion
     ├── test_analysis.py       # output reading, river networks, basins, sediment budgets, figures
     ├── test_coupling.py       # coupling tests A-H (+ coupling_cases.py, coupling_parallel_case.py)
-    ├── _helpers.py, conftest.py
-    └── tests_scaling/         # parallel scaling test (timings, figure script)
+    ├── test_parallel.py       # a standalone run on 1, 2 and 4 ranks; a river across ranks (+ parallel_case.py)
+    ├── test_benchmarks.py     # known answers: convergence rate, spherical harmonics, n != 1, 100-step budgets
+    └── _helpers.py, conftest.py
 ```
 
 ## Tutorial (UW3 versions of Quagmire's Ex2–Ex9)
@@ -396,6 +399,9 @@ its bed slope (B5).
 See `examples/Benchmarks/README.md` for the results.
 
 ## Verification
+
+**Running the tests.** `scripts/test.sh --p 2` runs every test file in its own process, then again on
+2 ranks, as underworld3's `scripts/test.sh` does; GitHub Actions runs the same on every pull request.
 
 **Current (2026-12-17, `src/quagmire3` layout).** Against underworld3 `jcgraciosa/underworld3@feature/surface-coupling`
 (commit 71a5024c): `pytest tests/` passes 94 tests in serial; on 2 ranks 90 pass and 4 are skipped (serial-only
