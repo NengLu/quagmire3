@@ -10,6 +10,9 @@ z is linear in chi for theta_ref = 0.5, and the best concavity is 0.5.
 * ``Basins``: areas add up to the surface, hypsometry, mean ksn;
 * ``write_output`` / ``ModelOutput`` and ``SedimentBudget``: the saved run reads back, and the
   sediment budget closes;
+* ``LEMRun``: the LEM output of a coupled run (underworld3's ``.lem`` files, here from a NumPy LEM
+  on rank 0) reads back onto a Quagmire, in a box and on a sphere: the heights and the base level
+  round-trip, and the steady surface gives ksn = U/K again;
 * the figures of ``quagmire3.vis`` draw (serial, Agg backend).
 
 Runs on 1 or several ranks (the network is gathered on every rank).
@@ -21,7 +24,7 @@ import underworld3 as uw
 
 from quagmire3 import DelaunayMesh, Quagmire, ErosionDepositionPrecipitation
 from quagmire3 import analysis, vis
-from _helpers import noise, fill_pits, shared_path
+from _helpers import gather, noise, fill_pits, shared_path
 
 pytestmark = pytest.mark.level_1
 
@@ -220,6 +223,84 @@ def test_sediment_budget_and_output(tmp_path_factory):
         ax = vis.plot_sediment_budget(budget, time_scale=1e-6, volume_scale=1e-9)
         assert len(ax.lines) == 6                               # three volumes from the topography + three from the rates
         plt.close("all")
+
+
+def _write_lem_output(path, name, points, cells, fixed, h, mesh, geometry="box", radius=None):
+    """``<name>.lem.00000.h5`` as underworld3's coupler writes it, from a NumPy LEM on rank 0 that holds ``h``."""
+    from underworld3.coupling.lem import LEMCoupler, RootLEM
+    from underworld3.coupling.lem.engines import LEMEngine
+
+    class Held(LEMEngine):
+        def run(self, dt):
+            return {"eroded": 0.0, "deposited": 0.0}
+
+    Held.geometry, Held.radius = geometry, radius
+    lem = RootLEM(lambda: Held(points, cells, fixed, h), fixed_boundary=False)
+    coupler = LEMCoupler(mesh, lambda p: np.zeros((np.asarray(p).shape[0], 3)), lem)
+    coupler.write_timestep(name, 0, outputPath=path)
+
+
+def test_lem_output_of_a_coupled_run_reads_back_for_analysis(steady, tmp_path_factory):
+    from scipy.spatial import Delaunay
+
+    sp, _ = steady
+    path = shared_path(tmp_path_factory.mktemp("lem"))
+    coords, h, mask = gather(sp, sp.topography, sp.mask)
+    outflow = mask < 0.5
+    tectonic = uw.meshing.StructuredQuadBox(elementRes=(2, 2, 1), minCoords=(0.0, 0.0, -5.0e3),
+                                            maxCoords=(20.0e3, 15.0e3, 5.0e3))
+    _write_lem_output(path, "steady", coords, Delaunay(coords).simplices, outflow, h, tectonic)
+
+    run = analysis.LEMRun("steady", outputPath=path, downhill_neighbours=1)
+    assert run.indices == [0] and run.geometry == "box"
+    sp2 = run.load(0)
+    coords2, h2, mask2 = gather(sp2, sp2.topography, sp2.mask)
+    assert np.abs(coords2 - coords).max() < 1.0e-9
+    assert np.array_equal(h2, h) and np.array_equal(mask2 < 0.5, outflow)
+    # values() are at this rank's nodes, ghosts included: count each node once
+    _, area = gather(sp2, sp2._graph_values(run.values("node_area", 0)))
+    assert area.sum() == pytest.approx(20.0e3 * 15.0e3, rel=1e-12)
+
+    net = analysis.RiverNetwork(sp2, area_threshold=1.0e6, theta_ref=0.5)
+    ch = net.is_channel & ~net.outflow
+    assert ch.sum() > 50
+    assert np.median(np.abs(net.ksn_local_values[ch] / (U / K) - 1)) < 1e-6
+    basins = analysis.Basins(net, min_area=0.0)
+    assert basins.table["area"].sum() == pytest.approx(20.0e3 * 15.0e3)
+
+
+def test_lem_output_on_a_sphere_reads_back(tmp_path_factory):
+    from underworld3.coupling.lem.engines.geometry import fibonacci_sphere
+
+    path = shared_path(tmp_path_factory.mktemp("lem_sphere"))
+    points, cells = fibonacci_sphere(600)
+    h = 0.05 * np.exp(-((points[:, 0] - 1.0) ** 2 + points[:, 1] ** 2 + points[:, 2] ** 2) / 0.5**2)
+    sea = h < 1.0e-3
+    shell = uw.meshing.SphericalShell(radiusOuter=1.2, radiusInner=0.7, cellSize=0.3)
+    _write_lem_output(path, "globe", points, cells, sea, h, shell, "sphere", 1.0)
+
+    run = analysis.LEMRun("globe", outputPath=path)
+    assert run.geometry == "sphere" and run.radius == 1.0
+    sp = run.load(0)
+    coords, h2, mask = gather(sp, sp.topography, sp.mask)
+    order = np.lexsort(np.round(points, 10).T[::-1])
+    assert np.abs(coords - points[order]).max() < 1.0e-12
+    assert np.array_equal(h2, h[order]) and np.array_equal(mask < 0.5, sea[order])
+
+
+def test_lem_output_without_the_base_level_is_refused(tmp_path):
+    import h5py
+
+    path = shared_path(tmp_path)
+    if uw.mpi.rank == 0:
+        with h5py.File(f"{path}/old.lem.00000.h5", "w") as f:
+            f.attrs.update({"time": 0.0, "time_units": "model", "backend": "RootLEM"})
+            f["geometry/vertices"] = np.zeros((3, 3))
+            f["topology/cells"] = np.array([[0, 1, 2]])
+            f.create_dataset("fields/elevation", data=np.zeros(3)).attrs["units"] = "model"
+    uw.mpi.barrier()
+    with pytest.raises(ValueError, match="base_level"):
+        analysis.LEMRun("old", outputPath=path)
 
 
 # ------------------------------------------------------------------ figures
