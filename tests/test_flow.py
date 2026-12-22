@@ -10,6 +10,10 @@ Closed-form or conservation baselines:
 * receivers equal a full sort of each node's neighbours (both rules, ties included);
 * catchments label every node and add up to the surface;
 * swamp filling removes every pit, never lowers the surface, and fills a crater to its spill level;
+* least-cost depression routing leaves no pit, sends all area out, and follows the bed of a dammed
+  valley where filling cuts straight across it; an outflow mask (a lagoon) is a sink;
+* on an exactly flat floor with one outlet, the flat gradients gather the flow along its middle;
+* breaching cuts a road embankment where the valley crosses it, within the depth limit given;
 * smoothing reproduces constants and uphill smoothing keeps the mean;
 * on a sphere with a sea level all area ends in the sea;
 * ``upstream_area`` and ``slope`` are never stale after a topography change.
@@ -223,6 +227,125 @@ def test_swamp_fill_reaches_the_spill_level():
 
 
 # ------------------------------------------------------------------ smoothing
+
+def _dammed_valley(routing, **kw):
+    """A valley sloping to the Left edge, dammed by a berm, with a winding bed behind the berm."""
+    mesh = uw.meshing.UnstructuredSimplexBox(minCoords=(0, 0), maxCoords=(2, 1), cellSize=0.03, regular=False)
+    sp = Quagmire(mesh, downhill_neighbours=1, outflow_boundaries=["Left"], depression_routing=routing, **kw)
+    X = np.asarray(sp.topography.coords)
+    x, y = X[:, 0], X[:, 1]
+    bed = 0.5 + 0.15 * np.sin(4 * x)
+    sp.set_topography(0.2 * x + 0.5 * (y - bed) ** 2 + 0.15 * np.exp(-((x - 0.3) / 0.03) ** 2)
+                      - 0.02 * np.exp(-((y - bed) / 0.02) ** 2))
+    return sp
+
+
+def _trunk_offset(sp):
+    """Mean distance from the winding bed of the trunk (area > 0.3: the valley above x = 1) behind the berm."""
+    o = sp._owned
+    c, a = sp.coords[o], sp.cumulative_flow(sp.area)[o]
+    trunk = (a > 0.3) & (c[:, 0] > 0.35) & (c[:, 0] < 1.0)
+    return gsum(np.abs(c[trunk, 1] - 0.5 - 0.15 * np.sin(4 * c[trunk, 0]))) / max(gsum(trunk), 1)
+
+
+def test_least_cost_routing_follows_the_bed_through_a_depression():
+    sp = _dammed_valley("least_cost")
+    o = sp._owned
+    assert gsum(len(sp.low_points)) == 0                                  # no pit is left
+    area = sp.cumulative_flow(sp.area)
+    assert gsum(area[sp.outflow_points]) == pytest.approx(gsum(sp.area[o]), rel=1e-9)
+    assert gsum(sp.depression_nodes[o]) > 0                               # the berm dams a depression
+    assert np.all(sp.water_level >= sp._height)
+    assert gsum(sp.topography.array[sp._var_index, 0, 0]) == pytest.approx(
+        gsum(sp._height[o]), rel=1e-12)                                   # the heights are not changed
+
+    filled = _dammed_valley(None)
+    for _ in range(20):
+        if gsum(len(filled.low_points)) == 0:
+            break
+        filled.low_points_swamp_fill()
+    assert _trunk_offset(sp) < 0.5 * _trunk_offset(filled)                # the fill cuts across
+
+
+def test_an_outflow_mask_is_a_sink():
+    sp = _dammed_valley("least_cost")
+    X = np.asarray(sp.topography.coords)
+    lagoon = ((X[:, 0] > 0.4) & (X[:, 0] < 0.7)).astype(float)            # a lagoon behind the berm
+    sp.set_outflow_mask(lagoon)
+    o = sp._owned
+    inside = sp._sink_mask
+    assert np.all(sp.down_neighbour[1][inside] == np.flatnonzero(inside))   # sinks drain to themselves
+    assert np.all(np.asarray(sp.mask.array[sp._var_index, 0, 0])[inside[o]] == 0.0)
+    area = sp.cumulative_flow(sp.area)
+    assert gsum(area[sp.outflow_points]) == pytest.approx(gsum(sp.area[o]), rel=1e-9)
+    east = sp.coords[o, 0] > 0.7
+    assert gsum(area[o][inside[o]]) > gsum(sp.area[o][east])               # the valley ends in the lagoon
+    sp.set_outflow_mask(0.0)                                              # and the mask comes off again
+    assert gsum(sp._sink_mask[o]) == 0
+
+
+def _flat_floor(flat_routing):
+    """A perfectly flat floor in hills, open to the Left edge through one narrow gap at y = 0.5."""
+    mesh = uw.meshing.UnstructuredSimplexBox(minCoords=(0, 0), maxCoords=(2, 1), cellSize=0.03, regular=False)
+    sp = Quagmire(mesh, downhill_neighbours=1, outflow_boundaries=["Left"], depression_routing="least_cost",
+                  flat_routing=flat_routing)
+    X = np.asarray(sp.topography.coords)
+    x, y = X[:, 0], X[:, 1]
+    h = 1.0 + 2 * np.maximum(np.maximum(np.maximum(0.2 - y, y - 0.8), np.maximum(x - 1.7, 0)), 0)
+    gap = (x < 0.3) & (np.abs(y - 0.5) < 0.05)
+    sp.set_topography(np.where(x < 0.3, np.where(gap, 1.0 - 0.5 * (0.3 - x), 1.0 + 2 * (0.3 - x)), h))
+    return sp
+
+
+def test_flat_gradients_gather_the_flow_along_the_middle_of_a_flat():
+    offsets = {}
+    for flat_routing in (None, "gradients"):
+        sp = _flat_floor(flat_routing)
+        o = sp._owned
+        area = sp.cumulative_flow(sp.area)
+        assert gsum(len(sp.low_points)) == 0
+        assert gsum(area[sp.outflow_points]) == pytest.approx(gsum(sp.area[o]), rel=1e-9)
+        c, a = sp.coords[o], area[o]
+        streams = (c[:, 0] > 0.5) & (c[:, 0] < 1.4) & (a > 0.05)
+        offsets[flat_routing] = gsum(np.abs(c[streams, 1] - 0.5)) / max(gsum(streams), 1)
+    assert offsets["gradients"] < 0.06 < offsets[None]
+
+
+def _embankment(**kw):
+    """A valley along y = 0.5 falling to the Left edge, crossed at x = 1 by an embankment whose crest
+    is lowest at y = 0.1, away from the valley."""
+    mesh = uw.meshing.UnstructuredSimplexBox(minCoords=(0, 0), maxCoords=(2, 1), cellSize=0.03, regular=False)
+    sp = Quagmire(mesh, downhill_neighbours=1, outflow_boundaries=["Left"], depression_routing="least_cost", **kw)
+    X = np.asarray(sp.topography.coords)
+    x, y = X[:, 0], X[:, 1]
+    h = 0.5 * x + 2.0 * (y - 0.5) ** 2
+    crest = 1.1 - 0.3 * np.exp(-((y - 0.1) / 0.05) ** 2)
+    sp.set_topography(np.where(np.abs(x - 1.0) < 0.04, np.maximum(h, crest), h))
+    return sp
+
+
+def _crossing(sp):
+    o = sp._owned
+    c, a = sp.coords[o], sp.cumulative_flow(sp.area)[o]
+    trunk = (np.abs(c[:, 0] - 1.0) < 0.04) & (a > 0.3)
+    return gsum(c[trunk, 1]) / max(gsum(trunk), 1)
+
+
+def test_breaching_cuts_an_embankment_where_the_valley_crosses_it():
+    sp = _embankment()
+    assert _crossing(sp) == pytest.approx(0.1, abs=0.05)            # unbreached: over the crest's low point
+    h0 = sp._height.copy()
+    report = sp.breach_depressions()
+    assert report["breached"] > 0 and report["left"] == 0
+    assert np.all(sp._height <= h0 + 1e-12)                          # breaching only lowers
+    assert gsum(sp.depression_nodes[sp._owned]) == 0                 # nothing is ponded any more
+    assert _crossing(sp) == pytest.approx(0.5, abs=0.05)            # cut where the valley crosses
+
+    limited = _embankment()
+    report = limited.breach_depressions(max_depth=0.2)
+    assert report["left"] > 0 and report["largest_cut"] <= 0.2
+    assert gsum(limited.depression_nodes[limited._owned]) > 0        # the embankment stays
+
 
 def test_smoothing(disc):
     smooth = disc.rbf_smoothing(2.5, iterations=3, name="rbf_const")

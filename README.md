@@ -172,6 +172,7 @@ The text is rewritten, k3d/lavavu views are replaced by matplotlib (`quagmire3.p
 | Ex10-Manifold-Planet *(new)* | a made-up planet on both a `SphericalManifold` and a `SphericalShell` surface: sea level, rivers, pit filling, drainage basins, erosion + Laplace–Beltrami diffusion, moving results onto the shell | `Quagmire(..., base_level=0)`, `extract_surface`, `plot_global_fields`, `plot_globe` (needs `cartopy`, `pyvista`) |
 | Ex11-Earth-SphericalManifold *(new)* | the Earth (ETOPO1 from `data/`) on `SphericalManifold`: rivers, land pits, the ten largest drainage basins, landscape evolution, cartopy maps and pyvista globes | `sample_global_raster` (needs `rasterio`, `cartopy`, `pyvista`) |
 | Ex12-Earth-SphericalShell *(new)* | the same Earth workflow on the outer surface of a `SphericalShell`, and writing the surface fields onto the shell with `prolongate` + `write_timestep` | `extract_surface`, `prolongate` |
+| Ex13-Depressions-and-Lagoons *(new)* | a coastal catchment with a road and a lagoon closed by a beach berm (an ICOLL): no treatment, swamp fill, least-cost depression routing with flat gradients, the lagoon as an outflow, and breaching the road; how far the trunk strays from a winding creek bed | `Quagmire(..., depression_routing="least_cost")`, `set_outflow_mask`, `breach_depressions`, `water_level`, `low_points_swamp_fill` |
 
 Differences from the Quagmire notebooks:
 
@@ -313,6 +314,10 @@ erosion = ErosionDepositionPrecipitation(sp, ..., slope="nodal")
 | `build_rbf_smoother(d, i).smooth_fn(fn)` | `sp.rbf_smoothing(fn, delta=d, iterations=i)` |
 | `identify_low_points`, `identify_global_low_points`, `identify_outflow_points`, `identify_flat_spots` | same names |
 | `low_points_local_patch_fill`, `low_points_local_flood_fill`, `low_points_swamp_fill` | same names |
+| — | `Quagmire(..., depression_routing="least_cost")`: route through pits and flats along the lowest path of the unfilled surface (r.watershed-style priority flood), instead of filling them; `sp.water_level`, `sp.depression_nodes` |
+| — | `flat_routing="gradients"` (default with least-cost routing): exactly flat patches drain towards their outlets and away from higher ground (Garbrecht & Martz 1997; Barnes et al. 2014); `flat_tolerance` |
+| — | `sp.breach_depressions(max_depth, max_length)`: least-cost breaching (Lindsay 2016) of pits through the cheapest part of their rim, e.g. road embankments without culverts |
+| `mesh.bmask` for lakes / lagoons | `Quagmire(..., outflow_mask=m)` or `sp.set_outflow_mask(m)`: interior outflow sinks (lagoons, lakes) where rivers end |
 | `uphill_propagation(outflows, ids)` for catchments | `sp.catchments(include_low_points=False)`, or `sp.uphill_propagation(points, values)` |
 | k3d / lavavu views | `quagmire3.plot_fields(sp, {title: field})` (matplotlib) |
 | `quagmire.function` lazy functions, `fn.evaluate(mesh)` | sympy expressions of MeshVariables, `uw.function.evaluate` |
@@ -414,6 +419,8 @@ closed-form or conservation baseline:
 - upstream integrals are linear;
 - RBF smoothing reproduces constants, and uphill smoothing preserves the mean;
 - swamp fill removes every pit and never lowers the surface;
+- least-cost depression routing leaves no pit, sends all area out and follows the bed of a dammed valley; an outflow mask is a sink;
+- flat gradients gather the flow along the middle of an exactly flat floor; breaching cuts an embankment where the valley crosses it, within its depth limit;
 - stream power matches the law computed by hand (both slopes), $P^d$ scaling, Yuan sediment conservation, wet-season scaling;
 - coupling tests A–H: transfers, partition independence on 1, 2 and 4 ranks, volume budgets, sticky air and ALE;
 - fast benchmark checks:

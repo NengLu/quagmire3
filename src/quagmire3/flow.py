@@ -379,7 +379,8 @@ class Quagmire:
 
     def __init__(self, mesh, downhill_neighbours=2, outflow_boundaries=None, base_level=None,
                  slope_method="nodal", verbose=False, neighbour_rule="slope", flow_solver="ksp",
-                 flow_pc="auto"):
+                 flow_pc="auto", outflow_mask=None, depression_routing=None, flat_routing="gradients",
+                 flat_tolerance=0.0):
         self._mesh = mesh
         if mesh.dim != 2:
             raise ValueError(
@@ -387,6 +388,15 @@ class Quagmire:
 
         self._downhill_neighbours = int(downhill_neighbours)
         self._outflow_boundaries = outflow_boundaries
+        if depression_routing not in (None, "least_cost"):
+            raise ValueError(f"depression_routing must be None or 'least_cost', got {depression_routing!r}")
+        self.depression_routing = depression_routing
+        if flat_routing not in (None, "gradients"):
+            raise ValueError(f"flat_routing must be None or 'gradients', got {flat_routing!r}")
+        self.flat_routing = flat_routing
+        self.flat_tolerance = float(flat_tolerance)
+        self.water_level = None             # graph array: the level water stands at (least_cost routing)
+        self.depression_nodes = None        # graph array: nodes under water level (least_cost routing)
         self.base_level = base_level
         if slope_method not in ("nodal", "projection"):
             raise ValueError(f"slope_method must be 'nodal' or 'projection', got {slope_method!r}")
@@ -426,6 +436,8 @@ class Quagmire:
         self.downhillMat = None
 
         self._init_model()
+        if outflow_mask is not None:
+            self.set_outflow_mask(outflow_mask)
 
     @property
     def flow_pc(self):
@@ -545,6 +557,8 @@ class Quagmire:
         self._boundary_mask = np.ones(self.npoints, dtype=bool)
         if outflow:
             self._boundary_mask[self._graph.boundary_vertices(*outflow)] = False
+        self._edge_mask = self._boundary_mask.copy()           # the outflow boundaries alone
+        self._sink_mask = np.zeros(self.npoints, dtype=bool)   # interior outflow nodes (lagoons, lakes)
         self.bmask = self._boundary_mask.copy()
 
         # an owned node is on this rank's part of the mesh: a row of the P1 variables' arrays
@@ -852,6 +866,32 @@ class Quagmire:
         with self.deform_topography():
             solver.solve(timestep=timestep)
 
+    def set_outflow_mask(self, fn):
+        """Make nodes outflow sinks: water that reaches them leaves the network (collective).
+
+        For water bodies inside the surface, such as a lagoon or a lake: rivers end
+        at their shore, and the water body is not a pit to be filled. ``fn`` is
+        anything :meth:`set_topography` takes (a P1 MeshVariable, an expression, a
+        number, or an array over the rows of ``topography``); nodes where it is
+        above 0.5 become sinks, like the sea below ``base_level``. They also count
+        as outflow nodes (``mask`` is 0 there, so there is no erosion). Passing an
+        all-zero field removes the sinks.
+
+        Examples
+        --------
+        >>> inside = lagoon_polygon.contains_points(sp.topography.coords)   # e.g. matplotlib.path.Path
+        >>> sp.set_outflow_mask(inside.astype(float))
+        """
+        sinks = self._graph_values(fn) > 0.5
+        self._sink_mask = self._sync(sinks.astype(float)) > 0.5
+        self._boundary_mask = self._edge_mask & ~self._sink_mask
+        self.bmask = self._boundary_mask.copy()
+        if self.base_level is not None and getattr(self, "_height", None) is not None:
+            self.bmask &= self._height > self.base_level
+        self._write_variable(self.mask, self.bmask.astype(float))
+        if self.downhillMat is not None:
+            self._rebuild_flow_routing()
+
     def update_geometry(self):
         """Re-read the node positions after the mesh has moved, then rebuild the network (collective).
 
@@ -959,15 +999,22 @@ class Quagmire:
         """
         nodes = np.arange(self.npoints)
         valid = self.natural_neighbours_mask
+        # With least-cost depression routing, the receivers outside depressions are chosen on
+        # the water level (the height, raised to the spill level inside depressions), and the
+        # nodes in depressions and on flats drain along the least-cost paths (below).
+        route_height = self._height
+        if self.depression_routing == "least_cost":
+            self.water_level, route = self._least_cost_routing()
+            route_height = self.water_level
         if self.neighbour_rule == "slope":
             # steepest descent: the slope towards each neighbour (height drop / distance);
             # the node itself (column 0) has slope 0
             distance = self._nb_distance
-            drop = self._height[:, None] - self._height[self._nb_safe]
+            drop = route_height[:, None] - route_height[self._nb_safe]
             key = np.where(distance > 0.0, drop / np.where(distance > 0.0, distance, 1.0), 0.0)
         else:
             # Quagmire's rule: the lowest neighbours
-            key = -self._height[self._nb_safe]
+            key = -route_height[self._nb_safe]
         key[~valid] = -np.inf
 
         picks = []
@@ -990,12 +1037,161 @@ class Quagmire:
             self.down_neighbour[n] = index_n.astype(PETSc.IntType)
             self._down_column[n] = np.where(failed, picks[0], column)
 
-        # Below base level the water has reached the sea: those nodes are sinks.
-        if self.base_level is not None:
-            sea = self._height <= self.base_level
+        # In a depression (water level above the ground) or on a flat (no lower neighbour),
+        # a node drains along the route found by the least-cost search: the node it was
+        # reached from (the lowest path of the original surface to the spill point, so
+        # through the bed of the creek, not straight across a filled surface), or, on ground
+        # that is exactly flat, down the flat's gradients (Barnes et al. 2014).
+        if self.depression_routing == "least_cost":
+            match = self.natural_neighbours == route[:, None]
+            ponded = (route >= 0) & match.any(axis=1) & (route != nodes) & self.bmask
+            column = match.argmax(axis=1)
             for n in self.down_neighbour:
-                self.down_neighbour[n][sea] = nodes[sea]
-                self._down_column[n][sea] = 0
+                self.down_neighbour[n][ponded] = route[ponded]
+                self._down_column[n][ponded] = column[ponded]
+            self.depression_nodes = (self.water_level > self._height) & self.bmask
+
+        # Below base level the water has reached the sea, and water reaching an outflow mask
+        # (a lagoon, a lake) has left the network: those nodes are sinks.
+        sinks = self._sink_mask.copy()
+        if self.base_level is not None:
+            sinks |= self._height <= self.base_level
+        if sinks.any():
+            for n in self.down_neighbour:
+                self.down_neighbour[n][sinks] = nodes[sinks]
+                self._down_column[n][sinks] = 0
+
+    def _least_cost_routing(self):
+        """Water level and route of every node (graph arrays; collective).
+
+        A priority flood from the outflow nodes (outflow boundaries, the outflow mask
+        and the sea below ``base_level``): the r.watershed / Ehlschlaeger (1989)
+        search, keyed by the filled level of priority-flood (Barnes et al. 2014) and,
+        at equal level, by the original height. A node's parent is the node from
+        which it was reached; its water level is the higher of its height and its
+        parent's level. Inside a depression the search goes down the lowest cells
+        first, so the path from any node to the spill point follows the lowest route
+        of the original surface.
+
+        Returns the water level and, for the nodes in depressions or on flats, the
+        node they drain to (-1 elsewhere: those keep steepest descent). With
+        ``flat_routing="gradients"`` the nodes of ground that is exactly flat (equal
+        heights, within ``flat_tolerance``) drain down the flat's gradients instead of
+        to their parent: towards the flat's outlets and away from the higher ground
+        around it (Garbrecht & Martz 1997; Barnes, Lehman & Mulla 2014), so flow
+        gathers along the middle of the flat.
+
+        The search is serial: in parallel the graph is gathered on rank 0 and the
+        result scattered back.
+        """
+        t = perf_counter()
+        seeds = self._outflow_seeds()
+        graph = self._gathered_graph(self._height, seeds.astype(float))
+        if graph is not None:
+            neighbours, coords, (h, seed) = graph
+            seed = seed > 0.5
+            level, parent = _priority_flood(h, seed, neighbours, _position_key(coords))
+            route = _ponded_routes(h, level, parent, seed, neighbours, coords,
+                                   self.flat_routing == "gradients", self.flat_tolerance)
+            result = (level, route)
+        else:
+            result = None
+        level, route = self.dm.comm.tompi4py().bcast(result, root=0)
+        global_id = self._global_id
+        self._report("least-cost depression routing", t)
+        return level[global_id], self._local_index(route[global_id])
+
+    def breach_depressions(self, max_depth=None, max_length=None):
+        """Cut a channel out of each pit through the cheapest part of its rim (collective).
+
+        Least-cost breaching (Lindsay 2016): from each pit, the cheapest path to
+        lower ground or to an outflow node, where entering a node costs its height
+        above the pit times the edge length (the volume of a cut of unit width).
+        The path is then lowered to a steady fall from the pit to where it reaches
+        lower ground. A road or rail embankment across a valley, which the DEM shows
+        without its culvert, is cut where the valley crosses it, and the water
+        ponded behind it drains along the valley instead of filling up to the
+        embankment's lowest point.
+
+        Pits are taken lowest first, each on the heights left by the cuts before it.
+
+        Parameters
+        ----------
+        max_depth : float, optional
+            Largest cut, in height units: a pit that needs a deeper cut is left alone.
+        max_length : float, optional
+            Longest cut (the length of the path above the pit's height): a pit that
+            needs a longer one is left alone. With both limits, only narrow, low
+            barriers (embankments, LiDAR artefacts) are cut; real depressions are
+            left for ``depression_routing`` or a fill.
+
+        Returns
+        -------
+        dict
+            ``breached`` and ``left`` (numbers of pits), ``largest_cut`` (height units)
+            and ``lowered`` (number of nodes lowered).
+        """
+        t = perf_counter()
+        max_depth = np.inf if max_depth is None else float(max_depth)
+        max_length = np.inf if max_length is None else float(max_length)
+        seeds = self._outflow_seeds()
+        graph = self._gathered_graph(self._height, seeds.astype(float))
+        if graph is not None:
+            neighbours, coords, (h, seed) = graph
+            new_h, report = _breach(h, seed > 0.5, neighbours, coords, max_depth, max_length)
+            result = (new_h, report)
+        else:
+            result = None
+        new_h, report = self.dm.comm.tompi4py().bcast(result, root=0)
+        self._set_height(new_h[self._global_id])
+        self._report("breaching", t)
+        return report
+
+    def _outflow_seeds(self):
+        """Nodes where water leaves (graph array): outflow boundaries, the outflow mask, the sea."""
+        seeds = ~self.bmask | self._sink_mask
+        if self.base_level is not None:
+            seeds = seeds | (self._height <= self.base_level)
+        return seeds
+
+    @property
+    def _global_id(self):
+        return np.asarray(self.lgmap_col.indices, dtype=np.int64)
+
+    def _local_index(self, global_ids):
+        """Graph-local index of each global node id (-1 where it is not in this rank's graph)."""
+        global_id = self._global_id
+        order = np.argsort(global_id)
+        ids = np.asarray(global_ids, dtype=np.int64)
+        where = np.clip(np.searchsorted(global_id[order], ids), 0, max(order.size - 1, 0))
+        local = order[where] if order.size else np.zeros_like(ids)
+        return np.where((ids >= 0) & (global_id[local] == ids), local, -1)
+
+    def _gathered_graph(self, *fields):
+        """The whole node graph on rank 0, by global node id (collective; ``None`` elsewhere).
+
+        Returns ``(neighbours, coords, fields)``: each node's neighbours (global ids,
+        -1 padded), its coordinates, and each of ``fields`` (graph-local arrays).
+        """
+        comm = self.dm.comm.tompi4py()
+        global_id = self._global_id
+        owned = self._owned
+        neighbours = np.where(self.natural_neighbours_mask, global_id[self._nb_safe], -1)[:, 1:]
+        parts = comm.gather((global_id[owned], neighbours[owned], self.coords[owned],
+                             [np.asarray(f)[owned] for f in fields]), root=0)
+        if comm.rank != 0:
+            return None
+        n = int(max((p[0].max() for p in parts if p[0].size), default=-1)) + 1
+        width = max(p[1].shape[1] for p in parts)
+        table = np.full((n, width), -1, dtype=np.int64)
+        coords = np.zeros((n, self.coords.shape[1]))
+        values = [np.zeros(n) for _ in fields]
+        for gid, nb, xyz, vals in parts:
+            table[gid, :nb.shape[1]] = nb
+            coords[gid] = xyz
+            for target, v in zip(values, vals):
+                target[gid] = v
+        return table, coords, values
 
     def _down_distance(self, k):
         """Distance from each node to its (k+1)-th receiver (0 at sinks)."""
@@ -1733,3 +1929,214 @@ class Quagmire:
 
         self._set_height(np.maximum(height, self._sync(raised)))
         self._report("low point swamp fill", t0)
+
+
+# ---------------------------------------------------------------- depressions, flats and breaching
+# Serial algorithms on the whole node graph (global ids; ``neighbours`` padded with -1), run on
+# rank 0 by :meth:`Quagmire._least_cost_routing` and :meth:`Quagmire.breach_depressions`.
+
+def _edge_list(neighbours, coords):
+    """Every directed edge ``(i, j)`` of the graph and its length."""
+    n, width = neighbours.shape
+    i = np.repeat(np.arange(n), width)
+    j = neighbours.ravel()
+    keep = j >= 0
+    i, j = i[keep], j[keep]
+    return i, j, np.linalg.norm(coords[i] - coords[j], axis=1)
+
+
+def _position_key(coords):
+    """A key that orders nodes by position (the same on any partition), for ties."""
+    weights = np.array([0.7548776662466927, 0.5698402909980532, 0.4301597090019468])
+    return coords @ weights[: coords.shape[1]]
+
+
+def _priority_flood(h, seed, neighbours, key):
+    """Water level and parent of every node: a priority flood from the ``seed`` nodes.
+
+    Keyed by (level, height): the filled level of priority-flood, and at equal level the
+    original height, so inside a depression the search goes down its lowest cells first.
+    Exact ties are taken in the order of ``key`` (position), so the result does not depend
+    on the partition.
+    """
+    import heapq
+
+    n = h.size
+    level = h.tolist()
+    parent = list(range(n))
+    visited = seed.tolist()
+    tie = key.tolist()
+    heap = [(level[i], level[i], tie[i], i) for i in np.flatnonzero(seed)]
+    heapq.heapify(heap)
+    table = neighbours.tolist()
+    height = h.tolist()
+    while heap:
+        lev, _, _, c = heapq.heappop(heap)
+        for m in table[c]:
+            if m < 0 or visited[m]:
+                continue
+            visited[m] = True
+            parent[m] = c
+            lm = height[m] if height[m] > lev else lev
+            level[m] = lm
+            heapq.heappush(heap, (lm, height[m], tie[m], m))
+    return np.asarray(level), np.asarray(parent, dtype=np.int64)
+
+
+def _ponded_routes(h, level, parent, seed, neighbours, coords, flat_gradients, tolerance):
+    """Where each node in a depression or on a flat drains to (-1 for the other nodes).
+
+    Nodes under water (level above the height) and nodes with no lower neighbour drain to
+    their parent. With ``flat_gradients``, nodes of an exactly flat patch of those (equal
+    heights within ``tolerance``, two nodes or more) drain instead down the patch's own
+    gradient, ``2 * towards + away`` (Barnes, Lehman & Mulla 2014): ``towards`` is the
+    distance to the patch's outlets (its nodes whose parent is outside the patch), and
+    ``away`` the distance from the higher ground around it, subtracted from its largest
+    value. Every node of a patch then has a neighbour with a lower value on its shortest
+    path to an outlet, so the flow leaves the patch, gathered along its middle.
+    """
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import connected_components, dijkstra
+
+    n = h.size
+    nodes = np.arange(n)
+    valid = neighbours >= 0
+    safe = np.where(valid, neighbours, 0)
+    lower = (np.where(valid, level[safe], np.inf) < level[:, None]).any(axis=1)
+    ponded = ~seed & ((level > h) | ~lower) & (parent != nodes)
+    route = np.where(ponded, parent, -1)
+    if not (flat_gradients and ponded.any()):
+        return route
+
+    i, j, length = _edge_list(neighbours, coords)
+    flat_edge = ponded[i] & ponded[j] & (np.abs(h[i] - h[j]) <= tolerance)
+    fi, fj, fl = i[flat_edge], j[flat_edge], np.maximum(length[flat_edge], 1.0e-300)
+    if fi.size == 0:
+        return route
+    graph = csr_matrix((fl, (fi, fj)), shape=(n, n))
+    _, label = connected_components(graph, directed=False)
+    size = np.bincount(label)
+    flat = ponded & (size[label] >= 2)
+    if not flat.any():
+        return route
+
+    outlet = flat & ~(flat[parent] & (label[parent] == label))
+    higher = np.zeros(n, dtype=bool)
+    up = valid & (np.where(valid, h[safe], -np.inf) > h[:, None] + tolerance)
+    higher[flat] = up[flat].any(axis=1)
+
+    towards = dijkstra(graph, directed=False, indices=np.flatnonzero(outlet), min_only=True)
+    away = np.zeros(n)
+    if higher.any():
+        from_high = dijkstra(graph, directed=False, indices=np.flatnonzero(higher), min_only=True)
+        finite = np.isfinite(from_high) & flat
+        largest = np.zeros(label.max() + 1)
+        np.maximum.at(largest, label[finite], from_high[finite])
+        away = np.where(finite, largest[label] - from_high, 0.0)
+    value = 2.0 * towards + away
+
+    # each non-outlet node of a flat drains to its neighbour in the flat down the steepest
+    # fall of the value; outlets keep their parent
+    inside = flat_edge.copy()
+    inside[flat_edge] = flat[fi] & (label[fi] == label[fj]) & ~outlet[fi] & np.isfinite(value[fi])
+    ci, cj = i[inside], j[inside]
+    fall = (value[cj] - value[ci]) / np.maximum(length[inside], 1.0e-300)
+    order = np.lexsort((fall, ci))
+    first = order[np.unique(ci[order], return_index=True)[1]]
+    downhill = fall[first] < 0.0
+    route[ci[first][downhill]] = cj[first][downhill]
+
+    # a route through a patch and back into it could close a loop: send any node that
+    # leads into a loop back to its parent (the parents alone have no loop)
+    for _ in range(8):
+        looped = _nodes_into_loops(route, ponded)
+        if not looped.any():
+            break
+        route[looped] = parent[looped]
+    return route
+
+
+def _nodes_into_loops(route, ponded):
+    """Nodes whose route, followed through ponded nodes, never ends (pointer doubling)."""
+    n = route.size
+    nodes = np.arange(n)
+    step = np.where(ponded & (route >= 0), route, nodes)
+    step = np.where(ponded[step], step, nodes)          # leaving the ponded nodes ends the walk
+    jump = step.copy()
+    for _ in range(int(np.ceil(np.log2(max(n, 2)))) + 1):
+        jump = jump[jump]
+    return step[jump] != jump
+
+
+def _breach(h, seed, neighbours, coords, max_depth, max_length):
+    """Least-cost breaching of every pit (Lindsay 2016); returns new heights and a report."""
+    import heapq
+
+    h = h.astype(float).copy()
+    n = h.size
+    table = neighbours.tolist()
+    xyz = coords
+    valid = neighbours >= 0
+    safe = np.where(valid, neighbours, 0)
+
+    def is_pit(i):
+        nb = neighbours[i][neighbours[i] >= 0]
+        return not seed[i] and nb.size > 0 and not (h[nb] < h[i]).any()
+
+    key = _position_key(coords)
+    lowest_neighbour = np.where(valid, h[safe], np.inf).min(axis=1)
+    candidates = np.flatnonzero(~seed & (lowest_neighbour >= h))
+    candidates = candidates[np.lexsort((_position_key(coords)[candidates], h[candidates]))]
+    breached, left, lowered, largest = 0, 0, 0, 0.0
+    for p in candidates:
+        if not is_pit(p):
+            continue
+        hp = h[p]
+        cost = {p: 0.0}
+        cut_length = {p: 0.0}
+        came = {p: -1}
+        heap = [(0.0, key[p], p)]
+        target = -1
+        while heap:
+            c_cost, _, c = heapq.heappop(heap)
+            if c_cost > cost.get(c, np.inf):
+                continue
+            if c != p and (h[c] < hp or seed[c]):
+                target = c
+                break
+            for m in table[c]:
+                if m < 0:
+                    continue
+                rise = h[m] - hp
+                if rise > max_depth:
+                    continue
+                edge = float(np.linalg.norm(xyz[m] - xyz[c]))
+                above = rise > 0.0 and not (h[m] < hp or seed[m])
+                length_m = cut_length[c] + (edge if above else 0.0)
+                if length_m > max_length:
+                    continue
+                new = c_cost + max(rise, 0.0) * edge
+                if new < cost.get(m, np.inf):
+                    cost[m], cut_length[m], came[m] = new, length_m, c
+                    heapq.heappush(heap, (new, key[m], m))
+        if target < 0:
+            left += 1
+            continue
+        path = [target]
+        while path[-1] != p:
+            path.append(came[path[-1]])
+        path = path[::-1]                                # pit ... target
+        steps = len(path) - 1
+        drop = (hp - h[target]) if h[target] < hp else 1.0e-9 * max(1.0, abs(hp))
+        inner = np.asarray(path[1:-1], dtype=np.int64)
+        profile = hp - drop * np.arange(1, steps) / steps            # a steady fall to the target
+        cut = np.maximum(h[inner] - profile, 0.0)
+        if cut.size and cut.max() > max_depth:                    # the fall itself made it too deep
+            left += 1
+            continue
+        h[inner] = np.minimum(h[inner], profile)
+        largest = max(largest, float(cut.max()) if cut.size else 0.0)
+        lowered += int(np.count_nonzero(cut))
+        breached += 1
+    return h, {"breached": breached, "left": left, "largest_cut": largest, "lowered": lowered}
+
