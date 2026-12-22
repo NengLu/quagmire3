@@ -32,6 +32,8 @@ cd ~/env/uw3coupling && ./uw python -m pip install --no-build-isolation --no-dep
 
 - **Editable install.** Python reads the package from `src/`, so changes to the code need no reinstall.
 - **`--no-deps`.** Keeps pip from replacing the environment's NumPy, PETSc or mpi4py.
+- **Optional packages.** `--extras geo` installs pyproj (map projections); `--extras dem` rasterio
+  (GeoTIFF reading and `sample_raster`).
 - **Requirements.** quagmire3 needs an underworld3 with the compiled plex helpers
   (`underworld3.utilities._plex_topology`, on its `development` branch); `quagmire3.coupling` also
   needs `underworld3.coupling.lem`, on the branch `feature/surface-coupling` of `jcgraciosa/underworld3`. `install.sh` and `import quagmire3` say so
@@ -68,8 +70,9 @@ The package follows the steps of a model:
 
 | Step | Module | What is in it |
 |---|---|---|
-| 1. build the surface | `quagmire3.mesh` | meshes from points (`DelaunayMesh`, `SphericalDelaunayMesh`), icosahedral points, the vertex graph (`MeshTopology`), `lonlat_to_xyz`, `interpolate_points`; GeoTIFF reading/writing and global DEM sampling (`mesh.dem`) |
-| 2. rivers | `quagmire3.flow` | `Quagmire`: flow routing, upstream integrals, pit filling, catchments, smoothing; the exact flow-order block solve of its KSP; `ntriw` |
+| 0. physical units | `quagmire3.units` | quantities in, model units inside: `to_model`, `to_physical`, `model_scale`, `erodibility_units` |
+| 1. build the surface | `quagmire3.mesh` | meshes from points (`DelaunayMesh`, `SphericalDelaunayMesh`), icosahedral points, the vertex graph (`MeshTopology`), `lonlat_to_xyz`, `interpolate_points`; GeoTIFF reading/writing and global DEM sampling (`mesh.dem`); map projections, EPSG codes and GeoJSON output (`mesh.geo`, pyproj) |
+| 2. rivers | `quagmire3.flow` | `Quagmire`: flow routing, upstream integrals, pit filling, least-cost depression routing with flat gradients, breaching, outflow masks (lagoons), moving (Lagrangian) surfaces, catchments, smoothing; the exact flow-order block solve of its KSP; `ntriw` |
 | 3. surface-process equations | `quagmire3.systems` | `fluvial`: `ErosionDeposition`, `ErosionDepositionPrecipitation`; `hillslope`: `HillslopeDiffusion` (linear, nonlinear, threshold creep) |
 | 4. tectonics | `quagmire3.coupling` | deprecated aliases of `underworld3.coupling.lem` |
 | 5a. analysis | `quagmire3.analysis` | `ModelOutput` / `write_output`, `RiverNetwork` (χ, ksn, profiles), `Basins`, `SedimentBudget` |
@@ -92,6 +95,8 @@ and vis may use any of them.
   `uw.expression`, private helpers start with `_`, docstrings use NumPy/Sphinx style with `:math:`, and output
   goes through `uw.pprint`.
 - **Beyond Quagmire.**
+  - physical units throughout (underworld3 quantities and reference quantities), and map projections (EPSG codes, UTM / MGA, equal-area) for real DEMs;
+  - depressions routed along the real bed instead of filled, flat gradients, breaching of road embankments, lagoons as outflows;
   - precipitation-driven erosion with deposition (goSPL / Husson et al. 2022);
   - slope-dependent hillslope creep (`HillslopeDiffusion`);
   - coupling to uw3 tectonics (box and sphere), now in underworld3;
@@ -111,12 +116,15 @@ CouplingQuagmire/
 ├── src/
 │   └── quagmire3/
 │       ├── __init__.py
+│       ├── units.py           # 0. physical units: to_model, to_physical, erodibility_units
 │       ├── mesh/              # 1. build the surface
 │       │   ├── points.py      #    DelaunayMesh, SphericalDelaunayMesh, icosahedral points
 │       │   ├── topology.py    #    MeshTopology: cells, edges, boundary nodes, areas, gradients
 │       │   ├── meshing.py     #    lonlat_to_xyz, interpolate_points, deprecated aliases
-│       │   └── dem.py         #    read/write GeoTIFF, sample global rasters
-│       ├── flow.py            # 2. Quagmire (routing, upstream integrals, pit filling, smoothing),
+│       │   ├── dem.py         #    read/write GeoTIFF, sample global rasters
+│       │   └── geo.py         #    map projections (pyproj): EPSG transforms, UTM / MGA, equal-area, GeoJSON
+│       ├── flow.py            # 2. Quagmire (routing, upstream integrals, pit filling, depression routing,
+│       │                      #    flat gradients, breaching, outflow masks, smoothing),
 │       │                      #    exact flow-order block solve (hybrid IDA), ntriw and neighbour tables
 │       ├── systems/           # 3. surface-process equations
 │       │   ├── fluvial.py     #    ErosionDeposition, ErosionDepositionPrecipitation
@@ -129,11 +137,12 @@ CouplingQuagmire/
 │   ├── quagmire3_summary.md   # overview: algorithms, benchmarks, examples, tests, Quagmire vs quagmire3 (with figures)
 │   ├── Slope_rules_analysis.md   # why steepest receivers and the downstream slope are the defaults
 │   ├── IDA_vs_Quagmire.md     # Quagmire's cascade vs IDA; the KSP flow solver
-│   └── figures/               # receiver_rules.png (+ make_receiver_figure.py)
+│   ├── Depressions_flats_breaching.md   # swamp fill, least-cost routing, flat gradients, breaching, outflow masks
+│   └── figures/               # receiver_rules.png, depression_methods.png, flat_gradients.png (+ their scripts)
 ├── install.sh                 # installs quagmire3 into an underworld3 environment
 ├── install_backends.sh        # installs goSPL, Landlab, fastscapelib there too (the other coupling backends)
 ├── examples/
-│   ├── Tutorial/              # UW3 versions of Quagmire's tutorials Ex2-Ex9 (+ Ex10-12, see below)
+│   ├── Tutorial/              # UW3 versions of Quagmire's tutorials Ex2-Ex9 (+ Ex10-15, see below)
 │   ├── WorkedExamples/        # UW3 versions of Quagmire's WorkedExamples WEx1-WEx7 (see below)
 │   ├── WIP/                   # work in progress: precipitation-driven erosion; the Australian monsoon
 │   ├── Coupling/              # uw3 Stokes coupled with quagmire3: box and sphere (see below)
@@ -256,6 +265,91 @@ follow a knickpoint at $\chi = K A_0^m t$, and close the sediment mass balance o
 (see `examples/Tutorial_analysis/README.md`).
 Their figures (`plot_chi_map`, `plot_ksn_map`, `plot_profiles`, `plot_basins`, `plot_hypsometry`,
 `plot_sediment_budget`, ...) are in `quagmire3.vis`.
+
+## Depressions, flats, embankments and lagoons
+
+Where the ground gives water no downhill way out, quagmire3 offers more than Quagmire's swamp fill
+(which raises a depression to a cone about its spill point, so the rivers cross it in straight lines).
+See `docs/Depressions_flats_breaching.md` (with figures) and `examples/Tutorial/Ex13-Depressions-and-Lagoons.ipynb`.
+
+| Method | Call | Changes heights? |
+|---|---|---|
+| least-cost routing (r.watershed-style priority flood): depressions drain along the real bed | `Quagmire(..., depression_routing="least_cost")` | no |
+| flat gradients (Garbrecht & Martz 1997; Barnes et al. 2014): exactly flat patches drain along their middle | `flat_routing="gradients"` (default with least-cost routing) | no |
+| breaching (Lindsay 2016): narrow, low barriers such as road embankments are cut where the creek meets them | `sp.breach_depressions(max_depth, max_length)` | lowers, along the cuts |
+| outflow mask: lagoons, lakes or the sea as sinks, rivers end at the shore | `outflow_mask=m` / `sp.set_outflow_mask(m)` | no |
+| moving surface (Lagrangian): rivers carried with the crust | `mesh.deform(...)` with `RemeshPolicy.CARRY`, then `sp.update_geometry()` | no |
+
+```python
+sp = Quagmire(mesh, downhill_neighbours=1, depression_routing="least_cost")
+sp.set_topography(dem)                                  # unfilled
+sp.set_outflow_mask(inside_lagoon)                      # 1 inside water-body polygons
+sp.breach_depressions(max_depth=uw.quantity(3, "m"), max_length=uw.quantity(200, "m"))
+```
+
+## Physical units
+
+quagmire3 follows underworld3's units system. With reference quantities, meshes are built in km and
+every dimensional argument (heights, rainfall, uplift, erodibility, diffusivity, time steps, base level,
+breaching limits) takes a quantity, converted once to model units; plain numbers are model units, as
+before. A quantity of the wrong dimension is refused. Results are model numbers; `to_physical` turns them
+into quantities. The numerics are unchanged, and the physical result does not depend on the reference
+quantities (tested to 1e-8 m). See `examples/Tutorial/Ex14-Physical-Units.ipynb`.
+
+```python
+import underworld3 as uw, quagmire3
+from quagmire3 import Quagmire, ErosionDepositionPrecipitation, HillslopeDiffusion, to_physical
+
+uw.get_default_model().set_reference_quantities(length=uw.quantity(10, "km"), time=uw.quantity(1, "Myr"))
+km = uw.units.km
+mesh = uw.meshing.UnstructuredSimplexBox(minCoords=(0 * km, 0 * km), maxCoords=(20 * km, 10 * km), cellSize=0.4 * km)
+sp = Quagmire(mesh, downhill_neighbours=1, outflow_boundaries=["Bottom", "Top"])
+sp.set_topography(heights_in_metres * uw.units.m)
+
+rivers = ErosionDepositionPrecipitation(
+    sp, precipitation=uw.quantity(1, "m/yr"), m=0.5, n=1, d=0,
+    erodibility=uw.quantity(5e-5, quagmire3.erodibility_units(0.5, 0)),     # m^-0.5 yr^-0.5
+    uplift=sp.mask.array[:, 0, 0] * uw.units.Quantity(1, "mm/yr"))          # base level held
+creep = HillslopeDiffusion(sp, diffusivity=uw.quantity(0.01, "m**2/yr"))
+dt = rivers.estimate_dt(units="kyr")                                        # a quantity in kyr
+rivers.solve(timestep=dt)
+creep.solve(timestep=dt)
+print(to_physical(sp.topography.array[:, 0, 0].max(), "m"))
+```
+
+- Variables stay in model units inside (underworld3's strict units refuse plain writes to variables with
+  units); read them with `to_physical(values, units)`.
+- A model's reference quantities are fixed once it has a mesh: use `uw.reset_default_model()` to change them.
+
+## Map projections
+
+A quagmire3 surface is planar: distances, slopes and drainage areas come from its coordinates, which must
+be lengths. Degrees are not (a degree of longitude is cos φ of a degree of latitude), so a mesh in
+longitude–latitude turns the steepest descent by up to ~12° at 35° latitude. Build regional surfaces in a
+projected CRS in metres and move data with `quagmire3.mesh.geo` (needs `pyproj`: `./install.sh --extras geo`).
+See `examples/Tutorial/Ex15-Map-Projections.ipynb`.
+
+| Function | Does |
+|---|---|
+| `transform_crs(x, y, from_crs, to_crs)` | points between any two CRS: `"EPSG:4326"`, `"EPSG:7856"`, PROJ strings |
+| `utm_crs(lon, lat, datum="WGS 84")` | the UTM zone (EPSG:326zz / 327zz); `datum="GDA2020"`: MGA (EPSG:78zz) |
+| `equal_area_crs(lon0, lat0)` | Lambert azimuthal equal-area: exact drainage areas |
+| `scale_factors(x, y, crs)` | how much a projection stretches lengths and areas (UTM/MGA: < 0.1 %) |
+| `sample_lonlat_grid(...)`, `sample_raster(path, x, y, crs)` | a geographic grid or a GeoTIFF in any CRS, sampled at projected nodes |
+| `node_coordinates(sp, "m")`, `node_lonlat(sp, crs)` | the mesh nodes in metres or on the map (also for meshes with units) |
+| `stream_segments(sp, threshold)`, `write_streams_geojson(path, sp, threshold, crs, to_crs)` | the river network, e.g. for QGIS |
+
+```python
+crs = quagmire3.utm_crs(150.3, -35.6, datum="GDA2020")              # "EPSG:7856"
+mesh = uw.meshing.UnstructuredSimplexBox(minCoords=(x0, y0), maxCoords=(x1, y1), cellSize=25.0)   # metres
+sp = Quagmire(mesh, downhill_neighbours=1, depression_routing="least_cost")
+lon, lat = quagmire3.transform_crs(*np.asarray(sp.topography.coords).T, crs, "EPSG:4326")
+sp.set_topography(quagmire3.sample_lonlat_grid(lon_axis, lat_axis, dem, lon, lat))
+quagmire3.write_streams_geojson("streams.geojson", sp, threshold=uw.quantity(0.25, "km**2"), crs=crs)
+```
+
+underworld3's development branch has a design for geographic coordinates (`mesh.geo`, `from_crs`) but no
+implementation yet; quagmire3 uses pyproj directly until it does.
 
 ## Quick start
 
@@ -406,6 +500,11 @@ its bed slope (B5).
 See `examples/Benchmarks/README.md` for the results.
 
 ## Verification
+
+**Latest run (2026-12-22, after the depression, flat, breaching, units and projection work):** `pytest tests/`
+passes 144 tests in serial (without `test_coupling.py` and the `underworld3.coupling.lem` import check, which
+need an underworld3 that has the LEM coupling); `test_flow.py` and `test_units_geo.py` also pass on 2 ranks.
+Run against an underworld3 with the units system (feature branch), not the development build itself.
 
 **Current (2026-12-17, `src/quagmire3` layout).** Against underworld3 `jcgraciosa/underworld3@feature/surface-coupling`
 (commit 71a5024c): `pytest tests/` passes 94 tests in serial; on 2 ranks 90 pass and 4 are skipped (serial-only
