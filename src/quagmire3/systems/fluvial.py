@@ -101,6 +101,8 @@ from petsc4py import PETSc
 
 import underworld3 as uw
 
+from ..units import to_model, to_physical, erodibility_units
+
 
 class ErosionDeposition:
     r"""Stream-power erosion / deposition acting on ``sp.topography``.
@@ -161,10 +163,10 @@ class ErosionDeposition:
             raise ValueError(f"deposition_law must be one of {self.deposition_laws}")
 
         self.sp = sp
-        self.rainfall = rainfall
+        self.rainfall = to_model(rainfall, "m/yr")
         self.m = m
         self.n = n
-        self.efficiency = efficiency
+        self.efficiency = to_model(efficiency, erodibility_units(m, 0.0))
         self.deposition_law = deposition_law
         self.alpha = alpha
 
@@ -212,8 +214,10 @@ class ErosionDeposition:
         sp._write_variable(self.deposition_rate, deposition)
         return erosion, deposition
 
-    def estimate_dt(self, min_slope=1.0e-3, min_rate=1.0e-6):
+    def estimate_dt(self, min_slope=1.0e-3, min_rate=1.0e-6, units=None):
         r"""Largest stable step: the time to change :math:`h` by one slope-length.
+
+        Model time, or a quantity in ``units`` (e.g. ``"yr"``).
 
         .. math::
 
@@ -227,11 +231,15 @@ class ErosionDeposition:
 
         sp.lvec.setArray(dt_local)
         sp.dm.localToGlobal(sp.lvec, sp.gvec)
-        return sp.gvec.min()[1]
+        dt = sp.gvec.min()[1]
+        return dt if units is None else to_physical(dt, units)
 
     def solve(self, timestep, steps=1):
-        r"""Advance the topography by ``steps`` midpoint (RK2) steps of size ``timestep``."""
+        r"""Advance the topography by ``steps`` midpoint (RK2) steps of size ``timestep``.
+
+        ``timestep`` is model time or a quantity (``uw.quantity(10, "kyr")``)."""
         sp = self.sp
+        timestep = to_model(timestep, "yr")
         for _ in range(int(steps)):
             h0 = sp._graph_values(sp.topography)
 
@@ -257,13 +265,14 @@ class ErosionDepositionPrecipitation(ErosionDeposition):
     m, n, d : float
         Exponents of the water flux, slope and local precipitation
         (Husson et al. 2022: 0.5, 1, 0.42; goSPL defaults 0.5, 1, 0).
-    erodibility : float
-        :math:`\epsilon` (goSPL ``K``; Husson et al. 2022: 4e-6).
+    erodibility : float or quantity
+        :math:`\epsilon` (goSPL ``K``; Husson et al. 2022: 4e-6). A quantity must have the
+        units of :func:`quagmire3.erodibility_units` ``(m, d)``.
     G : float, default 0
         Continental deposition coefficient (goSPL ``G``). 0: erosion only
         (Eq. 1 as written); > 0: Yuan et al. (2019) deposition.
-    uplift : expression, MeshVariable, number or array, default 0
-        Vertical land motion :math:`U` (positive up).
+    uplift : expression, MeshVariable, number, array or quantity, default 0
+        Vertical land motion :math:`U` (positive up); e.g. ``uw.quantity(1, "mm/yr")``.
     slope : {"downstream", "nodal"}, default "downstream"
         The slope :math:`S`. ``"downstream"`` (default):
         ``sp.downstream_slope()``, the drop to the receivers over their
@@ -306,9 +315,9 @@ class ErosionDepositionPrecipitation(ErosionDeposition):
         self.m = m
         self.n = n
         self.d = d
-        self.efficiency = erodibility
+        self.efficiency = to_model(erodibility, erodibility_units(m, d))
         self.G = G
-        self.uplift = uplift
+        self.uplift = to_model(uplift, "m/yr")
         self.deposition_law = "yuan2019" if G > 0 else "none"
         self.time = 0.0
 
@@ -337,7 +346,7 @@ class ErosionDepositionPrecipitation(ErosionDeposition):
 
     @erodibility.setter
     def erodibility(self, value):
-        self.efficiency = value
+        self.efficiency = to_model(value, erodibility_units(self.m, self.d))
 
     @property
     def stream_power_fn(self):
@@ -452,8 +461,11 @@ class ErosionDepositionPrecipitation(ErosionDeposition):
         return uw.mpi.comm.allreduce(local) if uw.mpi.size > 1 else local
 
     def solve(self, timestep, steps=1):
-        r"""Advance ``sp.topography`` by ``steps`` mid-point (RK2) steps of :math:`U - E + D`."""
+        r"""Advance ``sp.topography`` by ``steps`` mid-point (RK2) steps of :math:`U - E + D`.
+
+        ``timestep`` is model time or a quantity (``uw.quantity(10, "kyr")``)."""
         sp = self.sp
+        timestep = to_model(timestep, "yr")
         for _ in range(int(steps)):
             h0 = sp._graph_values(sp.topography)
             sp._set_height(h0 + 0.5 * timestep * self.dz_dt())

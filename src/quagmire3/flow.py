@@ -62,6 +62,7 @@ from mpi4py import MPI
 import underworld3 as uw
 
 from .mesh.topology import MeshTopology, mesh_topology
+from .units import to_model
 
 __all__ = ["Quagmire", "FlowLevels", "TopologicalBlockPC", "natural_neighbour_table", "ntriw"]
 
@@ -394,10 +395,10 @@ class Quagmire:
         if flat_routing not in (None, "gradients"):
             raise ValueError(f"flat_routing must be None or 'gradients', got {flat_routing!r}")
         self.flat_routing = flat_routing
-        self.flat_tolerance = float(flat_tolerance)
+        self.flat_tolerance = float(to_model(flat_tolerance, "m"))
         self.water_level = None             # graph array: the level water stands at (least_cost routing)
         self.depression_nodes = None        # graph array: nodes under water level (least_cost routing)
-        self.base_level = base_level
+        self.base_level = None if base_level is None else float(to_model(base_level, "m"))
         if slope_method not in ("nodal", "projection"):
             raise ValueError(f"slope_method must be 'nodal' or 'projection', got {slope_method!r}")
         self.slope_method = slope_method
@@ -585,6 +586,7 @@ class Quagmire:
         (evaluated at the node coordinates), a number, or an array over the
         local dofs of a P1 variable.
         """
+        fn = to_model(fn)                       # a quantity (e.g. heights in m) to model units
         nvar = self.topography.coords_nd.shape[0]
         if isinstance(fn, uw.discretisation.MeshVariable) and fn.mesh is self._mesh \
                 and fn.degree == 1 and fn.num_components == 1:
@@ -908,7 +910,7 @@ class Quagmire:
         >>> mesh.deform(mesh.X.coords + dt * velocity_at_vertices)
         >>> sp.update_geometry()
         """
-        mesh_coords = np.asarray(self._mesh.X.coords, dtype=float)
+        mesh_coords = np.asarray(to_model(self._mesh.X.coords), dtype=float)   # model units
         on_rank = self._graph.mesh_vertex >= 0
         coords = np.zeros_like(self._graph.coords)
         for d in range(coords.shape[1]):
@@ -1117,9 +1119,10 @@ class Quagmire:
 
         Parameters
         ----------
-        max_depth : float, optional
-            Largest cut, in height units: a pit that needs a deeper cut is left alone.
-        max_length : float, optional
+        max_depth : float or quantity, optional
+            Largest cut (model units, or a length such as ``uw.quantity(3, "m")``): a pit
+            that needs a deeper cut is left alone.
+        max_length : float or quantity, optional
             Longest cut (the length of the path above the pit's height): a pit that
             needs a longer one is left alone. With both limits, only narrow, low
             barriers (embankments, LiDAR artefacts) are cut; real depressions are
@@ -1132,8 +1135,8 @@ class Quagmire:
             and ``lowered`` (number of nodes lowered).
         """
         t = perf_counter()
-        max_depth = np.inf if max_depth is None else float(max_depth)
-        max_length = np.inf if max_length is None else float(max_length)
+        max_depth = np.inf if max_depth is None else float(to_model(max_depth, "m"))
+        max_length = np.inf if max_length is None else float(to_model(max_length, "m"))
         seeds = self._outflow_seeds()
         graph = self._gathered_graph(self._height, seeds.astype(float))
         if graph is not None:

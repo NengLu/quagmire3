@@ -20,7 +20,7 @@ cd quagmire3
 | Option | |
 |---|---|
 | `--uw DIR` | the underworld3 folder that has the `./uw` script (or set `UW3_DIR`) |
-| `--extras plotting,dem,analysis` | also install matplotlib / cartopy / pyvista, rasterio, h5py / pandas |
+| `--extras plotting,dem,analysis,geo` | also install matplotlib / cartopy / pyvista, rasterio, h5py / pandas, pyproj (map projections) |
 | `--test`, `--test-all` | run the quick tests (import, mesh, flow) or the whole suite afterwards |
 | `--uninstall` | remove quagmire3 (and the old `uwsp`) |
 
@@ -145,6 +145,7 @@ CouplingQuagmire/
     ├── test_import.py         # the package, its modules, the names at the top
     ├── test_mesh.py           # building surfaces, writing and reloading them, mesh helpers
     ├── test_flow.py           # drainage, upstream integrals, solvers, receivers, catchments, pits, smoothing
+    ├── test_units_geo.py      # physical units (quantities in, model units inside) and map projections
     ├── test_surface_processes.py   # fluvial erosion / deposition, hillslope diffusion
     ├── test_analysis.py       # output reading, river networks, basins, sediment budgets, figures
     ├── test_coupling.py       # coupling tests A-H (+ coupling_cases.py, coupling_parallel_case.py)
@@ -173,6 +174,8 @@ The text is rewritten, k3d/lavavu views are replaced by matplotlib (`quagmire3.p
 | Ex11-Earth-SphericalManifold *(new)* | the Earth (ETOPO1 from `data/`) on `SphericalManifold`: rivers, land pits, the ten largest drainage basins, landscape evolution, cartopy maps and pyvista globes | `sample_global_raster` (needs `rasterio`, `cartopy`, `pyvista`) |
 | Ex12-Earth-SphericalShell *(new)* | the same Earth workflow on the outer surface of a `SphericalShell`, and writing the surface fields onto the shell with `prolongate` + `write_timestep` | `extract_surface`, `prolongate` |
 | Ex13-Depressions-and-Lagoons *(new)* | a coastal catchment with a road and a lagoon closed by a beach berm (an ICOLL): no treatment, swamp fill, least-cost depression routing with flat gradients, the lagoon as an outflow, and breaching the road; how far the trunk strays from a winding creek bed | `Quagmire(..., depression_routing="least_cost")`, `set_outflow_mask`, `breach_depressions`, `water_level`, `low_points_swamp_fill` |
+| Ex14-Physical-Units *(new)* | a block uplifted at 1 mm/yr and eroded by rivers and creep, all in physical units (mesh in km, rates in mm/yr, K in its own units, steps in kyr), run to steady state and checked against the slope–area law (k_s within 0.3 % of U/K) | `set_reference_quantities`, quantities as arguments, `erodibility_units`, `to_physical`, `estimate_dt(units=...)` |
+| Ex15-Map-Projections *(new)* | a volcano given as a longitude–latitude DEM (EPSG:4326) routed on a mesh in degrees and on one in GDA2020 / MGA zone 56 (EPSG:7856): the degree mesh turns the steepest descent by up to 11.6°, the projected one by 0.02°; conformal vs equal-area areas; the network written as GeoJSON for QGIS | `utm_crs`, `transform_crs`, `sample_lonlat_grid`, `node_lonlat`, `scale_factors`, `equal_area_crs`, `write_streams_geojson` (needs `pyproj`) |
 
 Differences from the Quagmire notebooks:
 
@@ -317,6 +320,8 @@ erosion = ErosionDepositionPrecipitation(sp, ..., slope="nodal")
 | — | `Quagmire(..., depression_routing="least_cost")`: route through pits and flats along the lowest path of the unfilled surface (r.watershed-style priority flood), instead of filling them; `sp.water_level`, `sp.depression_nodes` |
 | — | `flat_routing="gradients"` (default with least-cost routing): exactly flat patches drain towards their outlets and away from higher ground (Garbrecht & Martz 1997; Barnes et al. 2014); `flat_tolerance` |
 | — | `sp.breach_depressions(max_depth, max_length)`: least-cost breaching (Lindsay 2016) of pits through the cheapest part of their rim, e.g. road embankments without culverts |
+| — | **Physical units**: every dimensional argument takes a number (model units) or a quantity (`uw.quantity(1, "mm/yr")`), converted with the model's reference quantities; `quagmire3.to_physical(values, "m")`, `to_model`, `erodibility_units(m, d)`, `estimate_dt(units="kyr")` |
+| — | **Map projections** (`quagmire3.mesh.geo`, pyproj): `transform_crs`, `utm_crs` (UTM / MGA), `equal_area_crs`, `scale_factors`, `sample_lonlat_grid`, `sample_raster`, `node_lonlat`, `stream_segments`, `write_streams_geojson` |
 | `mesh.bmask` for lakes / lagoons | `Quagmire(..., outflow_mask=m)` or `sp.set_outflow_mask(m)`: interior outflow sinks (lagoons, lakes) where rivers end |
 | `uphill_propagation(outflows, ids)` for catchments | `sp.catchments(include_low_points=False)`, or `sp.uphill_propagation(points, values)` |
 | k3d / lavavu views | `quagmire3.plot_fields(sp, {title: field})` (matplotlib) |

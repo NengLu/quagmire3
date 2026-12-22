@@ -2,6 +2,9 @@ r"""quagmire3: Quagmire surface processes on underworld3.
 
 The package follows the steps of a model:
 
+0. ``quagmire3.units`` — physical units: every dimensional argument takes a plain number
+   (model units) or a quantity (``uw.quantity(1, "mm/yr")``); :func:`to_physical` turns
+   model values back into quantities.
 1. ``quagmire3.mesh`` — build the surface: meshes from points (``DelaunayMesh``,
    ``SphericalDelaunayMesh``), icosahedral points, the vertex graph of a mesh
    (``MeshTopology``), ``lonlat_to_xyz``, ``interpolate_points``; GeoTIFF reading and
@@ -34,6 +37,8 @@ except ImportError as _error:
     raise ImportError(f"quagmire3 needs an underworld3 with underworld3.utilities._plex_topology; "
                       f"the one at {_uw.__file__} has none: update underworld3") from _error
 
+from . import units  # noqa: E402
+from .units import to_model, to_physical, model_scale, erodibility_units  # noqa: E402
 from . import mesh, flow, systems, analysis, vis, coupling  # noqa: E402
 from .mesh import *  # noqa: E402,F401,F403
 from .flow import Quagmire, ntriw  # noqa: E402
@@ -43,5 +48,6 @@ from .vis import *  # noqa: E402,F401,F403
 
 __version__ = "0.2.0"
 
-__all__ = (["mesh", "flow", "systems", "coupling", "analysis", "vis", "Quagmire", "ntriw"]
+__all__ = (["mesh", "flow", "systems", "coupling", "analysis", "vis", "units", "Quagmire", "ntriw",
+            "to_model", "to_physical", "model_scale", "erodibility_units"]
            + mesh.__all__ + systems.__all__ + analysis.__all__ + vis.__all__)
