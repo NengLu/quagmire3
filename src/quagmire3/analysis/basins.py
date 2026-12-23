@@ -28,6 +28,8 @@ landspy's ``HCurve``.
 
 import numpy as np
 
+from .._view import Viewable, form, record
+
 __all__ = ["Basins", "hypsometric_curve"]
 
 
@@ -53,7 +55,7 @@ def hypsometric_curve(z, weights=None, bins=50):
     return area, height, hi
 
 
-class Basins:
+class Basins(Viewable):
     """Basin metrics of a river network.
 
     Parameters
@@ -87,6 +89,20 @@ class Basins:
 
     def __len__(self):
         return self.ids.size
+
+    def describe(self):
+        """The basins kept and their metrics, as a record in underworld3's form."""
+        area = self.table["area"]
+        return record("basins", None, "Basin metrics of a river network (module documentation for each).",
+                      facts={"basins": len(self),
+                             "area": (f"{area.sum():.6g} in all, {area.max():.6g} the largest"
+                                      if len(self) else "none"),
+                             "metrics": ", ".join(self.table)},
+                      forms={"HI": form("HI", r"\frac{\bar z - z_{\min}}{z_{\max} - z_{\min}}",
+                                        "HI = (mean z - z_min) / (z_max - z_min)",
+                                        "hypsometric integral (Strahler 1952)"),
+                             "Re": form("R_e", r"\frac{2 \sqrt{\mathrm{area} / \pi}}{L_{\max}}",
+                                        "Re = 2 sqrt(area / pi) / L_max", "elongation ratio (Schumm 1956)")})
 
     def nodes(self, basin):
         return np.flatnonzero(self.network.basin_values == basin)

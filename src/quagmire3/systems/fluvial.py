@@ -102,9 +102,10 @@ from petsc4py import PETSc
 import underworld3 as uw
 
 from ..units import to_model, to_physical, erodibility_units
+from .._view import Viewable, form, term
 
 
-class ErosionDeposition:
+class ErosionDeposition(Viewable):
     r"""Stream-power erosion / deposition acting on ``sp.topography``.
 
     Parameters
@@ -140,6 +141,7 @@ class ErosionDeposition:
     Examples
     --------
     >>> ed = ErosionDeposition(sp, rainfall=1.0, m=1, n=1, efficiency=1.0e-3)
+    >>> ed.view()                               # its equations and inputs
     >>> dt = ed.estimate_dt()
     >>> ed.solve(timestep=dt)
     """
@@ -192,6 +194,38 @@ class ErosionDeposition:
         return (self.discharge.sym[0] ** self.m
                 * self.sp.slope.sym[0] ** self.n
                 * self.sp.mask.sym[0])
+
+    _SLOPES = {"downstream": "downstream: the drop to the receivers over their distance",
+               "nodal": "nodal: the gradient of the P1 topography averaged at the node"}
+
+    def describe(self):
+        """The equations this process solves and its inputs, as a record in underworld3's form."""
+        local = self.deposition_law == "local_equilibrium"
+        if local:
+            deposition = form(r"\dot\delta", r"\int_{\mathrm{up}} \dot\varepsilon \, dA",
+                              "D = integral upstream of E dA", "local equilibrium")
+        else:
+            deposition = form(r"\dot\delta",
+                              r"\frac{Q / A}{\alpha \int_{\mathrm{up}} \dot\varepsilon \, dA \,/\, A}",
+                              "D = (Q / A) / (alpha * integral upstream of E dA / A)", "transport limited")
+        terms = [term("efficiency", self.efficiency, "erosion efficiency", "K"),
+                 term("m", self.m, "discharge exponent"),
+                 term("n", self.n, "slope exponent"),
+                 term("rainfall", self.rainfall, "rainfall rate", "P")]
+        if not local:
+            terms.append(term("alpha", self.alpha, "transport-limited deposition", r"\alpha"))
+        return {"kind": "surface process", "name": type(self).__name__,
+                "summary": "Stream-power erosion and deposition of the topography (Quagmire).",
+                "facts": {"slope S": self._SLOPES[self.slope],
+                          "time stepping": "explicit midpoint (RK2) in solve()",
+                          "values": "model units"},
+                "forms": {"topography": form(r"\frac{\partial h}{\partial t}", r"\dot\delta - \dot\varepsilon",
+                                             "dh/dt = D - E"),
+                          "erosion": form(r"\dot\varepsilon", r"K \, Q^{m} \, S^{n} \, \mathcal{M}",
+                                          "E = K Q^m S^n M", "no erosion on outflow nodes (M = 0)"),
+                          "discharge": form("Q", r"\int_{\mathrm{up}} P \, dA", "Q = integral upstream of P dA"),
+                          "deposition": deposition},
+                "terms": terms}
 
     def update_rates(self):
         """Recompute discharge, erosion and deposition rates for the current topography."""
@@ -299,6 +333,7 @@ class ErosionDepositionPrecipitation(ErosionDeposition):
     --------
     >>> ed = ErosionDepositionPrecipitation(sp, precipitation=P, m=0.5, n=1.0, d=0.42,
     ...                                     erodibility=4.0e-6, G=1.0, uplift=1.0e-4)
+    >>> ed.view()                               # its equations and inputs
     >>> dt = ed.estimate_dt()
     >>> ed.solve(timestep=dt)
     """
@@ -353,6 +388,38 @@ class ErosionDepositionPrecipitation(ErosionDeposition):
         r""":math:`\bar P^d Q^m S^n \mathcal{M}` as a sympy expression (year-mean fields, no seasons)."""
         return (self.precipitation_rate.sym[0] ** self.d * self.discharge.sym[0] ** self.m
                 * self.sp.slope.sym[0] ** self.n * self.sp.mask.sym[0])
+
+    def describe(self):
+        """The equations this process solves and its inputs, as a record in underworld3's form."""
+        forms = {"topography": form(r"\frac{\partial z}{\partial t}", "U - E + D", "dz/dt = U - E + D"),
+                 "erosion": form("E", r"\epsilon \, \bar P^{d} \, (PA)^{m} \, S^{n} \, \mathcal{M}",
+                                 "E = epsilon P^d (PA)^m S^n M",
+                                 "Husson et al. (2022), Eq. 1; no erosion on outflow nodes (M = 0)"),
+                 "water flux": form("PA", r"\int_{\mathrm{up}} P \, dA", "PA = integral upstream of P dA")}
+        if self.G > 0:
+            forms["deposition"] = form("D", r"\frac{G \, Q_s}{PA}", "D = G Q_s / PA", "Yuan et al. (2019)")
+            forms["sediment flux"] = form("Q_s", r"\int_{\mathrm{up}} (E - D) \, dA",
+                                          "Q_s = integral upstream of (E - D) dA")
+        else:
+            forms["deposition"] = form("D", "0", "D = 0", "G = 0: erosion only")
+        facts = {"slope S": self._SLOPES[self.slope],
+                 "time stepping": "explicit midpoint (RK2) in solve()",
+                 "model time": f"{self.time:.6g}",
+                 "values": "model units"}
+        if isinstance(self.precipitation, (list, tuple)):
+            facts["seasons"] = ", ".join(f"{f:.3g} of the year" for _, f in self.precipitation)
+        return {"kind": "surface process", "name": type(self).__name__,
+                "summary": "Precipitation-dependent stream-power erosion, deposition and uplift "
+                           "(goSPL; Husson et al. 2022).",
+                "facts": facts,
+                "forms": forms,
+                "terms": [term("erodibility", self.erodibility, "erodibility (goSPL K)", r"\epsilon"),
+                          term("m", self.m, "water-flux exponent"),
+                          term("n", self.n, "slope exponent"),
+                          term("d", self.d, "precipitation exponent"),
+                          term("G", self.G, "continental deposition coefficient"),
+                          term("uplift", self.uplift, "vertical land motion", "U"),
+                          term("precipitation", self.precipitation, "precipitation rate", "P")]}
 
     def seasons(self, time=None):
         """The precipitation as a list of ``(graph array, fraction_of_year)`` at ``time``."""

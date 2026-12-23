@@ -63,6 +63,7 @@ import underworld3 as uw
 
 from .mesh.topology import MeshTopology, mesh_topology
 from .units import to_model
+from ._view import Viewable, form, record
 
 __all__ = ["Quagmire", "FlowLevels", "TopologicalBlockPC", "natural_neighbour_table", "ntriw"]
 
@@ -271,7 +272,7 @@ class TopologicalBlockPC:
 
 # =============================================================== the surface
 
-class Quagmire:
+class Quagmire(Viewable):
     r"""Flow routing, upstream integrals and pit handling on a 2D underworld3 mesh.
 
     Parameters
@@ -555,6 +556,7 @@ class Quagmire:
             outflow = ["Outflow"]
         else:
             outflow = ["All_Boundaries"] if "All_Boundaries" in names else []
+        self._outflow_names = outflow
         self._boundary_mask = np.ones(self.npoints, dtype=bool)
         if outflow:
             self._boundary_mask[self._graph.boundary_vertices(*outflow)] = False
@@ -567,6 +569,37 @@ class Quagmire:
 
         self._write_variable(self.nodal_area, self.area)
         self._write_variable(self.mask, self.bmask.astype(float))
+
+    def describe(self):
+        """The surface and how it routes water, as a record in underworld3's form. Collective."""
+        n = int(uw.mpi.comm.allreduce(np.size(self._owned)))
+        sinks = bool(uw.mpi.comm.allreduce(bool(np.any(self._sink_mask)), op=MPI.LOR))
+        outflow = f"the boundaries {', '.join(self._outflow_names)}" if self._outflow_names else "no boundary"
+        if self.base_level is not None:
+            outflow += f"; the sea, below base level {self.base_level:.6g}"
+        if sinks:
+            outflow += "; an outflow mask (lagoons, lakes)"
+        rule = "steepest" if self.neighbour_rule == "slope" else "lowest"
+        solver = f"ksp (preconditioner {self.flow_pc})" if self.flow_solver == "ksp" else "cascade"
+        return record(
+            "surface", type(self).__name__, "Flow routing, upstream integrals and pit handling on the mesh.",
+            facts={"nodes": f"{n}, " + ("in the plane" if self.mesh.cdim == 2 else "on a 2-manifold in 3-D"),
+                   "outflow": outflow,
+                   "receivers": f"the {self.downhill_neighbours} {rule} neighbours of each node",
+                   "upstream integrals": solver,
+                   "depressions": "least-cost routing" if self.depression_routing else "pits are sinks",
+                   "flats": "routed down the flat's gradients" if self.flat_routing else "not treated",
+                   "slope": f"{self.slope_method}",
+                   "values": "model units"},
+            forms={"weights": form(r"w_{ik}", r"\frac{\sqrt{s_{ik}}}{\sum_k \sqrt{s_{ik}}}",
+                                   "w_ik = sqrt(s_ik) / sum_k sqrt(s_ik)",
+                                   "share of node i's flux sent to its k-th receiver d_k(i)"),
+                   "slopes": form(r"s_{ik}", r"\frac{|h_i - h_{d_k(i)}|}{|\mathbf{x}_i - \mathbf{x}_{d_k(i)}|}",
+                                  "s_ik = |h_i - h_d_k(i)| / |x_i - x_d_k(i)|"),
+                   "upstream integral": form(r"\int_{\mathrm{up}} f \, dA",
+                                             r"(\mathbf{I} - \mathbf{D})^{-1} (f \, a)",
+                                             "integral upstream of f dA = (I - D)^-1 (f a)",
+                                             "D: the downhill matrix, D_{d_k(i), i} = w_ik; a: the nodal areas")})
 
     # -------------------------------------------------------------- transfers
 
