@@ -23,7 +23,7 @@ Further reading:
 
 | Component | Original Quagmire | quagmire3 (uw3) |
 |---|---|---|
-| Mesh | stripy / `create_DMPlex*`, own DMs | any 2-D uw3 mesh: `Annulus`, `UnstructuredSimplexBox`, `StructuredQuadBox`, `SphericalManifold`, `shell.extract_surface()`; point clouds via `DelaunayMesh` / `SphericalDelaunayMesh` |
+| Mesh | stripy / `create_DMPlex*`, own DMs | any uw3 surface mesh (`dim=2`, triangles or quadrilaterals): `Annulus`, `UnstructuredSimplexBox`, `StructuredQuadBox`, `SphericalManifold`, `shell.extract_surface("Upper")` (now in uw3; `quagmire3.extract_surface` is deprecated); point clouds via `DelaunayMesh` / `SphericalDelaunayMesh` |
 | Node graph | `construct_natural_neighbour_cloud` from stripy's `lst` (wrong on every convex-hull node, see §5) | edges read from the DMPlex; a 1-cell-overlap clone of `mesh.dm` holds the graph in parallel |
 | Fields | Quagmire lazy functions | MeshVariables + sympy expressions (`var.sym[0]`, `uw.function.evaluate`) |
 | Nodal area | `_fortran.ntriw` | `quagmire3.ntriw` (same values), `sp.nodal_area` |
@@ -203,15 +203,7 @@ The changes listed in `docs/Flow_solver_KSP_vs_cascade.md` §3.4: direct writes 
 
 ## 4. Tests
 
-`pytest tests/` and `mpiexec -n 2 pytest tests/`: 79 pass in serial; 75 pass and 4 serial-only tests are skipped on 2 ranks (2026-11-29). Every test checks a closed-form or conservation baseline.
-
-| File | What it checks |
-|---|---|
-| `test_flow_routing.py` | nodal areas = polygon area and `ntriw`; graph = cell edges; plane drains through the low edge (N = 1–3); bowl to one pit; linearity; RBF / uphill smoothing; swamp fill; sphere areas, sea drainage, surface slope; extracted surfaces |
-| `test_precipitation.py` | `sp.diffuse` keeps external changes; point-cloud meshes; stream power by hand (both slopes); $P^d$ scaling; Yuan sediment conservation; wet-season scaling |
-| `test_coupling.py` | coupling tests A–H: transfer exactness, partition independence (1, 2, 4 ranks), volume budgets with and without pit filling, sticky air and ALE, box and sphere |
-| `test_benchmarks.py` | fast versions of B1–B6: steepest rule and downstream slope on a plane, crater spill level, Yuan ratio, BDF2 order through `sp.diffuse`, kinematic wave, drainage fractions, defaults, KSP = cascade |
-| `test_rebuild.py` | the rebuild of B7: receivers = full sort (both rules, 1–4 receivers, flats); downhill matrix = former assembly, also when updated in place; topological block solve = ILU(0) = cascade, one iteration in serial; `upstream_area` / `slope` never stale; direct writes = `.array` writes |
+`scripts/test.sh --p 2` runs every test file in its own process, then again on 2 ranks. Every test checks a closed-form, analytic or conservation baseline and has an underworld3 level and tier; the docstring of `tests/conftest.py` lists what each file covers.
 
 **Against the original Quagmire.**
 

@@ -11,6 +11,10 @@ also keeps the model time of each step in a small sidecar file
 >>> out.steps                       # [0, 1, 2, ...]
 >>> sp = out.load(out.steps[-1])    # a quagmire3.Quagmire on the saved mesh and heights
 >>> E = out.read("E_P", out.steps[-1])
+
+:class:`LEMRun` reads the LEM output of a coupled run instead, the
+``<name>.lem.<index>.h5`` files underworld3's ``LEMCoupler`` writes for any
+backend (quagmire3, goSPL, FastScape, Landlab), onto a Quagmire.
 """
 
 import glob
@@ -21,9 +25,7 @@ import re
 import numpy as np
 import underworld3 as uw
 
-from .._view import Viewable, record
-
-__all__ = ["write_output", "output_steps", "output_fields", "ModelOutput"]
+__all__ = ["write_output", "output_steps", "output_fields", "ModelOutput", "LEMRun"]
 
 
 def _sidecar(filename, outputPath):
@@ -210,3 +212,103 @@ class ModelOutput(Viewable):
             coords = np.array(f["fields/coordinates"])
             values = np.array(f[f"fields/{name}"])
         return coords, values.reshape(values.shape[0], -1)
+
+
+class LEMRun:
+    r"""The LEM output of a coupled run, read back onto a :class:`quagmire3.Quagmire` for analysis.
+
+    underworld3's ``LEMCoupler.write_timestep`` writes the LEM as
+    ``<filename>.lem.<index>.h5`` whatever its backend. The Quagmire is built on
+    the written nodes (Delaunay, in a box or on the sphere), with the LEM's
+    base-level nodes as its ``Outflow`` boundary, so :class:`RiverNetwork`,
+    :class:`Basins` and :class:`SedimentBudget` work on the output of any LEM.
+
+    >>> run = LEMRun("dome", outputPath="output", downhill_neighbours=1)
+    >>> sp = run.load(run.indices[-1])
+    >>> network = RiverNetwork(sp, area_threshold=1.0e6)
+    >>> Q = run.values("discharge", run.indices[-1])
+
+    Parameters
+    ----------
+    filename, outputPath
+        As given to ``LEMCoupler.write_timestep``.
+    **quagmire_kwargs
+        Passed to :class:`quagmire3.Quagmire` (e.g. ``downhill_neighbours=1``).
+
+    Attributes
+    ----------
+    indices : list of int
+    geometry : str
+        ``"box"`` or ``"sphere"``.
+    radius : float or None
+    output : underworld3.coupling.lem.LEMOutput
+        The files themselves (``output.read(index)`` gives every field and the triangles).
+    """
+
+    def __init__(self, filename, outputPath="", **quagmire_kwargs):
+        from underworld3.coupling.lem import LEMOutput
+
+        from ..mesh.points import DelaunayMesh, SphericalDelaunayMesh
+
+        self.output = LEMOutput(filename, outputPath)
+        self.indices = self.output.indices
+        first = self.output.read(self.indices[0])
+        if "base_level" not in first.fields:
+            raise ValueError(f"'{filename}' has no base_level field: it was written before underworld3 recorded "
+                             f"the LEM's base level, so its outflow is unknown")
+        self.geometry, self.radius = first.geometry, first.radius
+        self._nodes = first.nodes
+        outflow = first.fields["base_level"] > 0.5
+        if self.geometry == "sphere":
+            x, y, z = (self._nodes / self.radius).T
+            self.mesh = SphericalDelaunayMesh(np.degrees(np.arctan2(y, x)), np.degrees(np.arcsin(np.clip(z, -1, 1))),
+                                              radius=self.radius, on_boundary=outflow, boundary_name="Outflow")
+        else:
+            self.mesh = DelaunayMesh(self._nodes[:, 0], self._nodes[:, 1], on_boundary=outflow,
+                                     boundary_name="Outflow")
+        self.quagmire_kwargs = quagmire_kwargs
+        self.sp = None
+        self.index = None
+        self._order = None
+
+    def __repr__(self):
+        return f"LEMRun('{self.output.filename}', {len(self.indices)} steps, {self.geometry})"
+
+    def times(self):
+        """``{index: time}`` of the steps, in the units written."""
+        return self.output.times()
+
+    def _quagmire(self):
+        from scipy.spatial import cKDTree
+
+        from ..flow import Quagmire
+
+        if self.sp is None:
+            self.sp = Quagmire(self.mesh, **self.quagmire_kwargs)
+            coords = np.asarray(self.sp.topography.coords_nd)
+            gap, self._order = cKDTree(self._nodes).query(coords)
+            # the mesh is built through the written nodes, so each P1 node is one of them up to round-off
+            if gap.size and gap.max() > 1.0e-9 * np.ptp(self._nodes, axis=0).max():
+                raise RuntimeError(f"a mesh node is {gap.max():.3g} from every written node")
+        return self.sp
+
+    def _step(self, index):
+        step = self.output.read(index)
+        # on a sphere the nodes are recovered from the draped vertices, so they agree to round-off only
+        if step.nodes.shape != self._nodes.shape or \
+                np.abs(step.nodes - self._nodes).max() > 1.0e-12 * np.ptp(self._nodes, axis=0).max():
+            raise ValueError(f"the nodes of step {index} are not those of step {self.indices[0]}: "
+                             f"LEMRun needs an LEM whose nodes stay put")
+        return step
+
+    def load(self, index):
+        """Set the topography of step ``index`` and rebuild the flow network; returns the Quagmire."""
+        sp = self._quagmire()
+        sp.set_topography(self._step(index).elevation[self._order])
+        self.index = int(index)
+        return sp
+
+    def values(self, name, index):
+        """Field ``name`` of step ``index`` at this rank's P1 nodes, in the order of ``sp.topography``."""
+        self._quagmire()
+        return self._step(index).fields[name][self._order]

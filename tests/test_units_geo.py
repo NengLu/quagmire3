@@ -22,7 +22,7 @@ import quagmire3
 from quagmire3 import Quagmire, to_model, to_physical, erodibility_units
 from _helpers import gsum, shared_path
 
-pytestmark = pytest.mark.level_1
+pytestmark = [pytest.mark.level_1, pytest.mark.tier_b]
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 pyproj = pytest.importorskip("pyproj", reason="map projections need pyproj")

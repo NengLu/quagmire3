@@ -7,14 +7,24 @@ Closed-form or conservation baselines:
 * in a bowl all area drains to the single pit;
 * upstream integrals are linear, and the integral of 1 is the drainage area;
 * the KSP solve, its two block solves and Quagmire's cascade agree, down- and uphill;
+* the flow levels of a hand-made network, and of a tilted plane (level = hops below the divide),
+  and their exact block solves;
+* the topological block preconditioner solves its rank's block exactly, and the KSP it
+  preconditions gives the plane's drainage area (the area of the row above), on any partition;
 * receivers equal a full sort of each node's neighbours (both rules, ties included);
 * catchments label every node and add up to the surface;
+* uphill propagation carries the largest source value up a plane's rows;
+* the flat top of a cone is flat and its flanks are not;
 * swamp filling removes every pit, never lowers the surface, and fills a crater to its spill level;
+* patch filling without smoothing moves only the pits, to (1 - f) lowest + f highest neighbour;
+  with smoothing it never lowers, stays local and removes the pits;
+* flood filling lifts a pit's catchment by the pit's depth below its nearest neighbour;
 * least-cost depression routing leaves no pit, sends all area out, and follows the bed of a dammed
   valley where filling cuts straight across it; an outflow mask (a lagoon) is a sink;
 * on an exactly flat floor with one outlet, the flat gradients gather the flow along its middle;
 * breaching cuts a road embankment where the valley crosses it, within the depth limit given;
-* smoothing reproduces constants and uphill smoothing keeps the mean;
+* smoothing reproduces constants and uphill smoothing keeps the mean; on a plane, downhill
+  smoothing shifts a linear field by the nodes above, uphill smoothing by the receiver below;
 * on a sphere with a sea level all area ends in the sea;
 * ``upstream_area`` and ``slope`` are never stale after a topography change.
 """
@@ -23,11 +33,15 @@ import numpy as np
 import pytest
 import sympy
 import underworld3 as uw
+from petsc4py import PETSc
 
 from quagmire3 import Quagmire
+from quagmire3.flow import FlowLevels, TopologicalBlockPC
 from _helpers import gsum, gmax, hex_points, disc_surface, point_surface, gather, fill_pits
 
-pytestmark = pytest.mark.level_1
+pytestmark = [pytest.mark.level_1, pytest.mark.tier_b]
+
+DX = 0.05
 
 
 def _rough(x, y):
@@ -48,6 +62,44 @@ def box():
 def disc():
     mesh = uw.meshing.Annulus(radiusOuter=5.0, radiusInner=0.0, cellSize=0.3)
     return Quagmire(mesh, downhill_neighbours=2)
+
+
+@pytest.fixture(scope="module")
+def plane():
+    """h = 0.1 x on a hexagonal lattice draining to x = 0: each receiver is the next node down its row."""
+    x, y = hex_points(1.0, 0.5, DX)
+    return point_surface(x, y, x < 1e-9, downhill_neighbours=1)
+
+
+def _tilt(sp, dug=(), neighbours=1):
+    """Reset the plane, with the nodes at the points ``dug`` lowered into single-node pits."""
+    sp.downhill_neighbours = neighbours
+    c = np.asarray(sp.topography.coords)
+    h = 0.1 * c[:, 0]
+    for px, py in dug:
+        h[np.hypot(c[:, 0] - px, c[:, 1] - py) < 1e-6] -= 0.01      # pits above ref_height = 0
+    sp.set_topography(h)
+
+
+def _rows(coords):
+    """Node indices of each row of the lattice, from the top of the row (largest x) down."""
+    y = np.round(coords[:, 1], 9)
+    return [np.where(y == v)[0][np.argsort(-coords[y == v, 0])] for v in np.unique(y)]
+
+
+def _runs_above(sp, values):
+    """Per graph node: the owned nodes unbroken above it in its row (this rank's block of the
+    network), as a count and as the sum of ``values`` over them and the node."""
+    count, total = np.zeros(sp.npoints, dtype=int), np.zeros(sp.npoints)
+    for row in _rows(sp.coords):
+        k, acc = 0, 0.0
+        for i in row:
+            if not sp._owned_mask[i]:
+                k, acc = 0, 0.0
+                continue
+            count[i], total[i] = k, acc + values[i]
+            k, acc = k + 1, acc + values[i]
+    return count, total
 
 
 # ------------------------------------------------------------------ drainage
@@ -143,6 +195,92 @@ def test_flow_solvers_agree(N):
     assert sp.flow_stats["fallbacks"] == 0
 
 
+def test_flow_levels_of_a_known_network():
+    # 0, 1 -> 2 -> 3 -> 4 (sink), 5 -> 3
+    levels = FlowLevels(np.array([[2, 2, 3, 4, 4, 3]]), np.ones(6, dtype=bool))
+    assert [sorted(levels.src[e]) for e in levels.levels] == [[0, 1, 5], [2], [3]]
+    w = levels.weights(np.ones((1, 6)))
+    assert np.array_equal(levels.solve_down(np.ones(6), w), [1, 1, 3, 5, 6, 1])       # nodes upstream
+    assert np.array_equal(levels.solve_up(np.ones(6), w), [4, 4, 3, 2, 1, 3])         # nodes downstream
+    # two receivers: 0 sends 1/4 to 1 and 3/4 to 2, which both drain to the sink 3
+    rec = np.array([[1, 3, 3, 3], [2, 3, 3, 3]])
+    down_weights = np.array([[0.25, 0.5, 0.5, 1.0], [0.75, 0.5, 0.5, 0.0]])
+    levels = FlowLevels(rec, np.ones(4, dtype=bool))
+    a = levels.solve_down(np.ones(4), levels.weights(down_weights))
+    assert np.allclose(a, [1.0, 1.25, 1.75, 4.0], rtol=0, atol=1e-15)
+    # node 2 owned by another rank: the paths through it leave this block
+    levels = FlowLevels(rec, np.array([True, True, False, True]))
+    a = levels.solve_down(np.ones(4), levels.weights(down_weights))
+    assert np.allclose(a, [1.0, 1.25, 1.0, 2.25], rtol=0, atol=1e-15)
+    with pytest.raises(RuntimeError):
+        FlowLevels(np.array([[1, 0]]), np.ones(2, dtype=bool))
+
+
+def test_flow_levels_follow_the_plane(plane):
+    _tilt(plane)
+    levels = FlowLevels([plane.down_neighbour[1]], plane._owned_mask)
+    level = np.full(plane.npoints, -1)
+    for l, e in enumerate(levels.levels):
+        level[levels.src[e]] = l
+    count, total = _runs_above(plane, plane.area)
+    # nodes on the flat outflow edge also take water from along the edge: no row closed form
+    interior = plane._owned_mask & np.asarray(plane.bmask)
+    edge = interior & plane._owned_mask[plane.down_neighbour[1]]      # receiver on this rank
+    assert gsum(level[edge] != count[edge]) == 0                              # hops below the top
+    assert gsum(level[interior & ~edge] != -1) == 0
+    a = levels.solve_down(plane.area, levels.weights(plane.down_weights))
+    assert gmax(np.abs(a - total)[interior]) < 1e-12
+
+
+def _to_vec(sp, values):
+    vec = sp.dm.createGlobalVector()
+    sp.lvec.setArray(values)
+    sp.dm.localToGlobal(sp.lvec, vec, addv=PETSc.InsertMode.INSERT_VALUES)
+    return vec
+
+
+def _to_graph(sp, vec):
+    sp.dm.globalToLocal(vec, sp.lvec)
+    return sp.lvec.array.copy()
+
+
+def test_topological_block_pc_on_the_plane(plane):
+    _tilt(plane)
+    nodes, owned = np.arange(plane.npoints), plane._owned_mask
+    rec = plane.down_neighbour[1]
+    edge = owned & owned[rec] & (rec != nodes)
+    interior = owned & np.asarray(plane.bmask)
+    _, block_area = _runs_above(plane, plane.area)
+    v = _to_vec(plane, plane.area)
+    for uphill in (False, True):
+        pc = TopologicalBlockPC(plane, uphill=uphill)
+        down, up = v.duplicate(), v.duplicate()
+        (pc.applyTranspose if uphill else pc.apply)(None, v, down)          # (I - D_pp) a = v
+        (pc.apply if uphill else pc.applyTranspose)(None, v, up)            # (I - D_pp^T) b = v
+        a, b = _to_graph(plane, down), _to_graph(plane, up)
+        assert gmax(np.abs(a - block_area)[interior]) < 1e-12
+        inflow = np.zeros(plane.npoints)
+        np.add.at(inflow, rec[edge], a[edge])
+        assert gmax(np.abs(a - inflow - plane.area)[owned]) < 1e-12
+        assert gmax(np.abs(b - np.where(edge, b[rec], 0.0) - plane.area)[owned]) < 1e-12
+    # as the KSP's preconditioner, on any partition: the drainage area of the row above
+    plane.flow_pc = "topological"
+    try:
+        fallbacks = plane.flow_stats["fallbacks"]
+        area, its = plane.cumulative_flow(plane.area, method="ksp", return_iterations=True)
+        assert plane.flow_stats["fallbacks"] == fallbacks
+        assert its == 1 or uw.mpi.size > 1
+    finally:
+        plane.flow_pc = "auto"
+    coords, A, cell = gather(plane, area, plane.area)
+    expected = np.zeros_like(A)
+    for row in _rows(coords):
+        expected[row] = np.cumsum(cell[row])
+    inner = coords[:, 0] > 1e-9
+    assert np.allclose(A[inner], expected[inner], rtol=1e-10, atol=0)      # the KSP stops at rtol 1e-12
+    assert gsum(area[plane.outflow_points]) == pytest.approx(0.5, rel=1e-10)
+
+
 def _reference_receivers(sp):
     """A full lexicographic sort of every neighbour row (the original implementation)."""
     nodes = np.arange(sp.npoints)
@@ -224,6 +362,99 @@ def test_swamp_fill_reaches_the_spill_level():
     _, h, h_orig = gather(sp, sp.topography, h0)
     level = h[h - h_orig > 1e-9].max()
     assert abs(level - 0.6) < 2e-2
+
+
+@pytest.mark.parametrize("neighbours", [1, 2])
+def test_uphill_propagation_along_the_rows(plane, neighbours):
+    _tilt(plane, neighbours=neighbours)              # the steepest receiver is the same for both
+    c = np.asarray(plane.topography.coords)
+    first = (c[:, 0] > 0.3 - 1e-9) & (c[:, 0] < 0.35 - 1e-9)       # each row's first node from x = 0.3 up
+    second = (c[:, 0] > 0.6 - 1e-9) & (c[:, 0] < 0.65 - 1e-9)
+    points = np.concatenate((np.where(first)[0], np.where(second)[0]))
+    for v1, v2 in ((2.0, 5.0), (5.0, 2.0)):
+        values = np.concatenate((np.full(first.sum(), v1), np.full(second.sum(), v2)))
+        label = plane.uphill_propagation(points, values, fill=-1.0, name=f"up_{neighbours}_{int(v1)}")
+        coords, got = gather(plane, label)
+        x = coords[:, 0]
+        expected = np.where(x > 0.6 - 1e-9, max(v1, v2), np.where(x > 0.3 - 1e-9, v1, -1.0))
+        assert np.array_equal(got, expected)            # the largest value that reaches a node wins
+
+
+def test_identify_flat_spots():
+    """A cone with a flat top at r < 0.5: the top is flat, the flanks are not."""
+    sp = disc_surface(lambda x, y: np.minimum(1.0 - np.hypot(x, y), 0.5), downhill_neighbours=2)
+    own = sp._var_index
+    r = np.hypot(*np.asarray(sp.topography.coords)[own].T)
+    flat = np.zeros(sp.topography.coords.shape[0], dtype=bool)
+    flat[sp.identify_flat_spots()] = True
+    flat = flat[own]
+    # the smoothed slope puts the edge of the flat top at r ~ 0.39: margins of 3 spacings inside, 1 outside
+    assert gsum(~flat & (r < 0.5 - 3 * DX)) == 0
+    assert gsum(flat & (r > 0.5 + DX)) == 0
+    assert gsum(sp.identify_flat_spots(threshold=0.0).size) == 0                  # slopes are >= 0
+    assert gsum(sp.identify_flat_spots(threshold=2.0).size) == gsum(own.size)
+
+
+PITS = ((0.3, 4 * 0.5 / 12), (0.5, 6 * 0.5 / 12), (0.7, 8 * 0.5 / 12))         # nodes of even rows
+
+
+def test_patch_fill_moves_only_the_pits(plane):
+    """Lowest neighbour 0.1 (x - DX), highest 0.1 (x + DX): at f = 1/4 the pit goes to 0.1 (x - DX/2)."""
+    _tilt(plane, PITS)
+    assert plane.identify_global_low_points() == len(PITS)
+    plane.low_points_local_patch_fill(smoothing_steps=0, fraction=0.25)
+    assert plane.identify_global_low_points() == 0
+    coords, h = gather(plane, plane.topography)
+    pit = np.zeros(len(h), dtype=bool)
+    for px, py in PITS:
+        pit |= np.hypot(coords[:, 0] - px, coords[:, 1] - py) < 1e-6
+    assert np.allclose(h, 0.1 * coords[:, 0] - np.where(pit, 0.1 * DX / 2, 0.0), rtol=0, atol=1e-14)
+
+
+def test_patch_fill_with_smoothing(plane):
+    """The smoothing works per rank, so only partition-free properties: never lower, local, pits gone."""
+    _tilt(plane, PITS)
+    _, h0 = gather(plane, plane.topography)
+    plane.low_points_local_patch_fill()
+    coords, h = gather(plane, plane.topography)
+    assert np.all(h >= h0)
+    far = np.min([np.hypot(coords[:, 0] - px, coords[:, 1] - py) for px, py in PITS], axis=0) > 6 * DX
+    assert np.array_equal(h[far], h0[far])          # one smoothing step reaches 3.5 spacings (4.5 on 2 ranks)
+    assert plane.identify_global_low_points() == 0
+
+
+def _crater(x, y):
+    return 1.5 - np.abs(np.hypot(x, y) - 0.3)      # one pit at the centre (h = 1.2 + r), ridge at r = 0.3
+
+
+def test_flood_fill_lifts_the_catchment_of_the_pit():
+    """The pit's catchment rises by the pit's depth below its lowest neighbour, the nearest node."""
+    sp = disc_surface(_crater, downhill_neighbours=2)
+    assert sp.identify_global_low_points() == 1
+    coords, h0 = gather(sp, sp.topography)
+    r = np.hypot(coords[:, 0], coords[:, 1])
+    depth = np.sort(r)[1]
+    sp.low_points_local_flood_fill(ref_height=2.0)           # the pit is below ref_height
+    assert np.array_equal(gather(sp, sp.topography)[1], h0)
+    sp.low_points_local_flood_fill(smoothing_steps=0)
+    lift = gather(sp, sp.topography)[1] - h0
+    assert np.allclose(lift[r < 0.3 - 2 * DX], depth, rtol=1e-12, atol=0)
+    assert np.all(lift[r > 0.3 + 2 * DX] == 0.0)
+    assert np.all(np.isclose(lift, depth, rtol=1e-12, atol=0) | (lift == 0.0))
+
+
+def test_flood_fill_with_smoothing_stays_between_zero_and_the_depth():
+    sp = disc_surface(_crater, downhill_neighbours=2)
+    coords, h0 = gather(sp, sp.topography)
+    r = np.hypot(coords[:, 0], coords[:, 1])
+    depth = np.sort(r)[1]
+    sp.low_points_local_flood_fill()
+    lift = gather(sp, sp.topography)[1] - h0
+    # the smoothing averages lifts of 0 and depth with weights that sum to 1
+    assert lift.min() >= 0.0 and lift.max() <= depth * (1 + 1e-12)
+    assert lift[np.argmin(r)] == pytest.approx(depth, rel=1e-4)
+    assert np.any((lift > 0.0) & (lift < 0.99 * depth))
+    assert np.all(lift[r > 0.3 + 7 * DX] == 0.0)
 
 
 # ------------------------------------------------------------------ smoothing
@@ -357,6 +588,36 @@ def test_smoothing(disc):
     data = disc._graph_values(disc.topography)
     assert disc._global_mean(disc._uphill_smoothing(data, its=3)) == pytest.approx(disc._global_mean(data),
                                                                                     rel=1.0e-12)
+
+
+def test_downhill_smoothing_on_the_plane(plane):
+    _tilt(plane)
+    x = plane.mesh.X[0]
+    const = plane.downhill_smoothing(2.5, its=3, name="dsm_const")
+    lin = plane.downhill_smoothing(x, its=2, centre_weight=0.6, name="dsm_lin")
+    coords, c3, l2 = gather(plane, const, lin)
+    inner = coords[:, 0] > 1e-9
+    # an interior node has one donor, of weight 1 (outflow nodes also take water along the edge)
+    assert np.allclose(c3[inner], 2.5, rtol=1e-14, atol=0)
+    # two steps mix in the nodes DX and 2 DX above with weights 2c(1 - c) and (1 - c)^2
+    regular = inner & (coords[:, 0] < 0.975 - 2 * DX + 1e-9)
+    assert np.allclose(l2[regular], coords[regular, 0] + 2 * 0.4 * DX, rtol=0, atol=1e-14)
+
+
+def test_uphill_smoothing_on_the_plane(plane):
+    _tilt(plane)
+    x = plane.mesh.X[0]
+    const = plane.uphill_smoothing(2.5, its=3, name="usm_const")
+    lin = plane.uphill_smoothing(x, its=1, centre_weight=0.6, name="usm_lin")
+    coords, c3, l1 = gather(plane, const, lin)
+    assert np.allclose(c3, 2.5, rtol=1e-14, atol=0)
+    # one step: c x + (1 - c) x_receiver, the receiver one hop down the row; then the mean restored
+    expected = coords[:, 0].copy()
+    for row in _rows(coords):
+        hop = -np.diff(coords[row, 0], append=coords[row[-1], 0])
+        expected[row] -= 0.4 * hop
+    expected *= coords[:, 0].mean() / expected.mean()
+    assert np.allclose(l1, expected, rtol=1e-12, atol=0)
 
 
 # ------------------------------------------------------------------ spheres and stale fields
