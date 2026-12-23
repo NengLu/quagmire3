@@ -49,10 +49,10 @@ jobs:
         working-directory: underworld3
         run: pixi run -e dev build
 
-      # With its extras: underworld3's environment has no pandas, cartopy or rasterio, and the
-      # tests of to_dataframe, plot_global_fields and write_geotiff would otherwise skip.
+      # With its extras: underworld3's environment has no pandas, cartopy, rasterio or pyproj, and the
+      # tests of to_dataframe, plot_global_fields, write_geotiff and the projections would otherwise skip.
       - name: Install quagmire3 and its optional libraries (not editable)
-        run: python -m pip install --no-build-isolation "./quagmire3[plotting,dem,analysis]"
+        run: python -m pip install --no-build-isolation "./quagmire3[plotting,dem,analysis,geo]"
 
       # A crash inside a compiled module kills pytest before it prints anything; this shows where.
       - name: Import smoke test

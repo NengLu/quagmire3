@@ -11,6 +11,8 @@
   analytic field written, node for node; ``fix_manifold_xdmf`` leaves a 3-D triangle XDMF as it is;
 * a run restarted from ``write_output`` / ``ModelOutput`` (heights and model time) follows the
   run that never stopped;
+* a surface that moves with the material (``mesh.deform`` + ``update_geometry``) is the surface
+  built on the moved mesh;
 * ``lonlat_to_xyz``, ``lonlat``, ``interpolate_points``, ``write_geotiff`` (an analytic field at
   its template's pixel centres), and the deprecated aliases of underworld3's mesh functions.
 """
@@ -172,6 +174,45 @@ def test_mesh_from_spherical_points_tiles_the_sphere(ico_sphere):
     r = ab * bc * ca / (2.0 * R ** 2 * np.linalg.norm(np.cross(b - a, c - a), axis=1))
     ratio = gsum(top.lumped_area[top.owned]) / (4.0 * np.pi * R ** 2)
     assert 1.0 - (gmax(r) / R) ** 2 <= ratio < 1.0
+
+
+# ------------------------------------------------------------------ a moving (Lagrangian) surface
+
+def test_update_geometry_matches_a_surface_built_on_the_moved_mesh():
+    """Values ride with their nodes (RemeshPolicy.CARRY); areas, distances and rivers follow."""
+    from underworld3.discretisation.remesh import RemeshPolicy
+
+    def warp(X):
+        x, y = X[:, 0], X[:, 1]
+        return np.column_stack([x + 0.08 * np.sin(np.pi * x) * np.sin(np.pi * y),
+                                y + 0.4 * np.sin(np.pi * y) * x * (1 - x)])
+
+    def height(X):
+        return 1 + X[:, 1] + 0.3 * np.sin(7 * X[:, 0]) + 0.05 * np.cos(13 * X[:, 0] * X[:, 1])
+
+    def surface():
+        return Quagmire(uw.meshing.UnstructuredSimplexBox(minCoords=(0, 0), maxCoords=(1, 1),
+                                                          cellSize=1 / 30, regular=False))
+
+    moved = surface()
+    moved.set_topography(height(np.asarray(moved.topography.coords)))
+    h0 = np.array(moved.topography.array[:, 0, 0])
+    for var in moved.mesh.vars.values():
+        var.remesh_policy = RemeshPolicy.CARRY
+    moved.mesh.deform(warp(np.asarray(moved.mesh.X.coords)))
+    moved.update_geometry()
+    assert np.array_equal(moved.topography.array[:, 0, 0], h0)        # carried, not re-interpolated
+
+    built = surface()
+    built.mesh.deform(warp(np.asarray(built.mesh.X.coords)))
+    built = Quagmire(built.mesh)
+    built.set_topography(h0)
+
+    assert gsum(moved.nodal_area.array[moved._var_index, 0, 0]) == pytest.approx(1.0, rel=1e-12)
+    assert np.allclose(moved.nodal_area.array, built.nodal_area.array, rtol=1e-12)
+    assert moved.delta == pytest.approx(built.delta, rel=1e-12)
+    assert np.allclose(moved.upstream_area.array, built.upstream_area.array, rtol=1e-10, atol=1e-14)
+    assert np.allclose(moved.slope.array, built.slope.array, rtol=1e-10, atol=1e-14)
 
 
 # ------------------------------------------------------------------ writing and reloading

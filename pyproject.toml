@@ -14,6 +14,7 @@ dependencies = ["numpy", "scipy", "sympy"]
 [project.optional-dependencies]
 plotting = ["matplotlib", "cartopy", "pyvista"]
 dem = ["rasterio"]
+geo = ["pyproj"]
 analysis = ["h5py", "pandas"]
 
 [tool.setuptools.packages.find]

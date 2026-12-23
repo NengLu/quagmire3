@@ -8,6 +8,7 @@ The suite follows the steps of the package:
                                 and reloading them, the mesh helpers
 ``test_points.py``              meshes through scattered points, in the plane and on a sphere
 ``test_topology.py``            the vertex graph of a mesh: areas, gradients, boundaries, overlap
+``test_units_geo.py``           physical units and map projections
 ``test_flow.py``                flow routing: drainage, upstream integrals, solvers,
                                 receivers, catchments, pit filling, smoothing
 ``test_surface_processes.py``   fluvial erosion / deposition and hillslope diffusion

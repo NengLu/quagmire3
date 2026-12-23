@@ -34,6 +34,8 @@ import numpy as np
 import sympy
 import underworld3 as uw
 
+from ..units import to_model, to_physical
+
 __all__ = ["HillslopeDiffusion"]
 
 
@@ -43,9 +45,10 @@ class HillslopeDiffusion:
     Parameters
     ----------
     sp : quagmire3.Quagmire
-    diffusivity : float or sympy expression
+    diffusivity : float, quantity or sympy expression
         :math:`\kappa_0` for the ``"linear"``, ``"nonlinear"`` and ``"threshold"``
-        laws; or, with ``law=None``, the whole diffusivity as an expression.
+        laws (e.g. ``uw.quantity(0.01, "m**2/yr")``); or, with ``law=None``, the whole
+        diffusivity as an expression (in model units).
     law : {"linear", "nonlinear", "threshold", None}
     critical_slope : float
         :math:`S_c` (``"nonlinear"`` and ``"threshold"``).
@@ -83,6 +86,8 @@ class HillslopeDiffusion:
             raise ValueError(f"law must be 'linear', 'nonlinear', 'threshold' or None, got {law!r}")
         self.sp = sp
         self.law = law
+        diffusivity = to_model(diffusivity, "m**2/yr")
+        kappa_1 = to_model(kappa_1, "m**2/yr")
         mesh = sp.mesh
         count = HillslopeDiffusion._instances.get(id(mesh), 0)
         HillslopeDiffusion._instances[id(mesh)] = count + 1
@@ -118,9 +123,11 @@ class HillslopeDiffusion:
         """Hold the height at ``value`` on ``boundary``; other boundaries are closed (no flux)."""
         self.solver.add_dirichlet_bc(value, boundary)
 
-    def estimate_dt(self):
-        """The solver's stable timestep estimate (a float)."""
-        return float(np.squeeze(self.solver.estimate_dt()))
+    def estimate_dt(self, units=None):
+        """The solver's stable timestep estimate: model time, or a quantity in ``units``."""
+        dt = to_model(self.solver.estimate_dt(), "yr")
+        dt = float(np.squeeze(dt))
+        return dt if units is None else to_physical(dt, units)
 
     def diffusivity(self):
         """:math:`\\kappa` at the nodes (numpy, in the row order of ``sp.topography``).
@@ -140,5 +147,7 @@ class HillslopeDiffusion:
         return np.broadcast_to(np.asarray(law(slope), dtype=float), slope.shape).copy()
 
     def solve(self, timestep):
-        """One step of creep of ``sp.topography``, then a rebuild of the flow network."""
-        self.sp.diffuse(self.solver, timestep)
+        """One step of creep of ``sp.topography``, then a rebuild of the flow network.
+
+        ``timestep`` is model time or a quantity (``uw.quantity(10, "kyr")``)."""
+        self.sp.diffuse(self.solver, to_model(timestep, "yr"))
