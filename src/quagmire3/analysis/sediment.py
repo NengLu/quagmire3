@@ -34,6 +34,7 @@ time sampling of the saved steps.
 import numpy as np
 import underworld3 as uw
 
+from .._view import Viewable, form, record, term
 from .network import _Gather
 
 __all__ = ["SedimentBudget"]
@@ -43,7 +44,7 @@ def _trapz(y, x):
     return float(np.sum(0.5 * (y[1:] + y[:-1]) * np.diff(x))) if len(x) > 1 else 0.0
 
 
-class SedimentBudget:
+class SedimentBudget(Viewable):
     """Erosion, deposition and sediment export of a sequence of model steps.
 
     Parameters
@@ -79,6 +80,23 @@ class SedimentBudget:
     @property
     def times(self):
         return np.array([r["time"] for r in self.records])
+
+    def describe(self):
+        """The steps recorded and the volumes they give, as a record in underworld3's form."""
+        t = self.times
+        return record(
+            "sediment budget", None,
+            "Erosion, deposition and export of a model run, from the topography and the rates.",
+            facts={"steps": len(self), "time": f"{t.min():.6g} to {t.max():.6g}" if t.size else "no step yet"},
+            forms={"change": form(r"\Delta z_i(t)", r"z_i(t) - z_i(t_0) - U_i \, (t - t_0)",
+                                  "dz_i(t) = z_i(t) - z_i(t_0) - U_i (t - t_0)",
+                                  "deposition where positive, erosion where negative"),
+                   "eroded": form("V_e", r"\sum_i a_i \max(-\Delta z_i, 0)", "V_e = sum_i a_i max(-dz_i, 0)"),
+                   "deposited": form("V_d", r"\sum_i a_i \max(\Delta z_i, 0)", "V_d = sum_i a_i max(dz_i, 0)"),
+                   "sediment flux": form("Q_s", r"\int_{\mathrm{up}} (E - D) \, dA",
+                                         "Q_s = integral upstream of (E - D) dA",
+                                         "from the rates, if saved; what reaches the outflow nodes is the export")},
+            terms=[term("uplift", self.uplift, "vertical land motion", "U")])
 
     def add(self, time, topography=None, erosion_rate=None, deposition_rate=None):
         """Record a step: the current (or given) topography, and the rates if given. Collective.

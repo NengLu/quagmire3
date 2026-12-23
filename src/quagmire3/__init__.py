@@ -25,6 +25,10 @@ The main names are also here at the top: ``quagmire3.Quagmire``,
 ``quagmire3.ErosionDepositionPrecipitation``, ``quagmire3.RiverNetwork``,
 ``quagmire3.plot_fields``, ...
 
+``quagmire3.view(x)`` shows the documentation of any of them, with the maths typeset in a
+notebook; on a model object (``sp.view()``, ``hill.view()``, ``network.view()``) it shows
+what that object is: its equations, inputs and settings, as underworld3's ``view()`` does.
+
 This package was called ``uwsp`` until 2026-12-17; the old name is gone, use ``import quagmire3``.
 """
 
@@ -45,9 +49,10 @@ from .flow import Quagmire, ntriw  # noqa: E402
 from .systems import *  # noqa: E402,F401,F403
 from .analysis import *  # noqa: E402,F401,F403
 from .vis import *  # noqa: E402,F401,F403
+from ._view import view  # noqa: E402
 
 __version__ = "0.2.0"
 
-__all__ = (["mesh", "flow", "systems", "coupling", "analysis", "vis", "units", "Quagmire", "ntriw",
+__all__ = (["mesh", "flow", "systems", "coupling", "analysis", "vis", "units", "Quagmire", "ntriw", "view",
             "to_model", "to_physical", "model_scale", "erodibility_units"]
            + mesh.__all__ + systems.__all__ + analysis.__all__ + vis.__all__)

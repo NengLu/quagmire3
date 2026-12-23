@@ -35,11 +35,12 @@ import sympy
 import underworld3 as uw
 
 from ..units import to_model, to_physical
+from .._view import Viewable, form, term
 
 __all__ = ["HillslopeDiffusion"]
 
 
-class HillslopeDiffusion:
+class HillslopeDiffusion(Viewable):
     r"""Hillslope creep :math:`\partial_t h = \nabla\cdot(\kappa\nabla h)` of ``sp.topography``.
 
     Parameters
@@ -73,6 +74,7 @@ class HillslopeDiffusion:
     Examples
     --------
     >>> hill = HillslopeDiffusion(sp, diffusivity=1.0e-2)
+    >>> hill.view()                             # its equation and inputs
     >>> dt = min(transport.estimate_dt(), hill.estimate_dt())
     >>> transport.solve(timestep=dt)
     >>> hill.solve(timestep=dt)
@@ -86,6 +88,7 @@ class HillslopeDiffusion:
             raise ValueError(f"law must be 'linear', 'nonlinear', 'threshold' or None, got {law!r}")
         self.sp = sp
         self.law = law
+        self.theta, self.order = theta, order
         diffusivity = to_model(diffusivity, "m**2/yr")
         kappa_1 = to_model(kappa_1, "m**2/yr")
         mesh = sp.mesh
@@ -118,6 +121,34 @@ class HillslopeDiffusion:
         self.solver = uw.systems.Diffusion(mesh, sp.topography, theta=theta, order=order)
         self.solver.constitutive_model = uw.constitutive_models.DiffusionModel
         self.solver.constitutive_model.Parameters.diffusivity = self.diffusivity_fn
+
+    _LAWS = {"linear": "linear (Culling 1960)", "nonlinear": "nonlinear (Roering et al. 1999)",
+             "threshold": "threshold: a smooth switch above the critical slope", None: "given as an expression"}
+
+    def describe(self):
+        """The equation this process solves and its inputs, as a record in underworld3's form."""
+        # shown without the instance tag of a second model on the mesh (\kappa_0_1 is not LaTeX)
+        shown = {self.kappa_0: r"\kappa_0", self.kappa_1: r"\kappa_1", self.critical_slope: "S_c",
+                 self.width: "w_S"}
+        kappa = self.diffusivity_fn if self._law is None else self._law.xreplace(
+            {self._s: sympy.Symbol("S"), **{e: sympy.Symbol(name) for e, name in shown.items()}})
+        terms = [] if self.law is None else [
+            term("kappa_0", self.kappa_0, "hillslope diffusivity", shown[self.kappa_0])]
+        if self.law in ("nonlinear", "threshold"):
+            terms.append(term("critical_slope", self.critical_slope, "critical hillslope gradient", "S_c"))
+        if self.law == "threshold":
+            terms += [term("kappa_1", self.kappa_1, "extra diffusivity above the critical slope", r"\kappa_1"),
+                      term("width", self.width, "width of the switch", "w_S")]
+        return {"kind": "surface process", "name": type(self).__name__,
+                "summary": "Hillslope creep of the topography.",
+                "facts": {"law": self._LAWS[self.law],
+                          "solver": f"underworld3.systems.Diffusion (theta = {self.theta}, order = {self.order})",
+                          "values": "model units"},
+                "forms": {"topography": form(r"\frac{\partial h}{\partial t}", r"\nabla \cdot (\kappa \nabla h)",
+                                             "dh/dt = div(kappa grad h)"),
+                          "diffusivity": form(r"\kappa", sympy.latex(kappa), f"kappa = {kappa}",
+                                              "with S = |grad h|")},
+                "terms": terms}
 
     def add_dirichlet_bc(self, value, boundary):
         """Hold the height at ``value`` on ``boundary``; other boundaries are closed (no flux)."""
