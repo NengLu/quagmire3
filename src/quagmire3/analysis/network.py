@@ -47,6 +47,8 @@ import numpy as np
 import sympy
 import underworld3 as uw
 
+from .._view import Viewable, form, record, term
+
 __all__ = ["RiverNetwork", "Channel", "tree_integral", "tree_root"]
 
 
@@ -148,7 +150,7 @@ class _Gather:
 
 # ---------------------------------------------------------------- channels
 
-class Channel:
+class Channel(Viewable):
     """One flow path of a :class:`RiverNetwork`, from its upstream end to its downstream end.
 
     Arrays run downstream (index 0 is the upstream end). ``distance`` is the
@@ -175,6 +177,15 @@ class Channel:
     def __repr__(self):
         return (f"Channel({self.name!r}, {len(self)} nodes, length {self.length:.4g}, "
                 f"z {self.z.min():.4g}..{self.z.max():.4g})")
+
+    def describe(self):
+        """This channel's extent, as a record in underworld3's form."""
+        ksn = self.ksn[np.isfinite(self.ksn)]
+        return record("channel", self.name or None, "One flow path of a river network, upstream to downstream.",
+                      facts={"nodes": len(self), "length": f"{self.length:.6g}",
+                             "elevation": f"{self.z.min():.6g} to {self.z.max():.6g}",
+                             "chi": f"{self.chi.min():.6g} to {self.chi.max():.6g}",
+                             "mean ksn": f"{ksn.mean():.6g}" if ksn.size else "undefined"})
 
     @property
     def length(self):
@@ -203,7 +214,7 @@ class Channel:
 
 # ---------------------------------------------------------------- network
 
-class RiverNetwork:
+class RiverNetwork(Viewable):
     r"""The river network of a :class:`quagmire3.Quagmire` surface, with :math:`\chi` and :math:`k_{sn}`.
 
     Parameters
@@ -279,6 +290,27 @@ class RiverNetwork:
 
         self._gather = _Gather(sp)
         self.update()
+
+    def describe(self):
+        """What the network holds and how chi and ksn are defined, as a record in underworld3's form."""
+        theta = r"\theta_{\mathrm{ref}}"
+        return record(
+            "river network", None, "The river network of the surface, with flow distance, chi and ksn.",
+            facts={"channel nodes": f"{int(self.is_channel.sum())} (drainage area at least A_c)",
+                   "basins": int(self.basin_sinks.size),
+                   "outlets, heads, confluences": f"{self.outlets().size}, {self.heads().size}, "
+                                                  f"{self.confluences().size}",
+                   "longest flow distance": f"{self.L.max():.6g}",
+                   "ksn regression": f"over {2 * self.npoints + 1} channel nodes"},
+            forms={"chi": form(r"\chi(x)", rf"\int_{{x_b}}^{{x}} \left(\frac{{A_0}}{{A(x')}}\right)^{{{theta}}} dx'",
+                               "chi(x) = integral from the outlet x_b to x of (A_0 / A)^theta_ref dx",
+                               "Perron & Royden (2013)"),
+                   "ksn": form("z", rf"z_b + k_{{sn}} A_0^{{-{theta}}} \chi", "z = z_b + ksn A_0^-theta_ref chi",
+                               "ksn: the slope of z against chi, by regression along each channel"),
+                   "ksn_local": form(r"k_{sn}^{\mathrm{loc}}", rf"S \, A^{{{theta}}}", "ksn_local = S A^theta_ref")},
+            terms=[term("theta_ref", self.theta_ref, "reference concavity m/n", theta),
+                   term("reference_area", self.reference_area, "reference drainage area of chi", "A_0"),
+                   term("area_threshold", self.area_threshold, "channel-head drainage area", "A_c")])
 
     # ------------------------------------------------------------- values
 

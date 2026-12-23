@@ -21,6 +21,8 @@ import re
 import numpy as np
 import underworld3 as uw
 
+from .._view import Viewable, record
+
 __all__ = ["write_output", "output_steps", "output_fields", "ModelOutput"]
 
 
@@ -86,7 +88,7 @@ def output_fields(filename, outputPath="", index=None):
     return sorted(name for name, indices in files.items() if index is None or index in indices)
 
 
-class ModelOutput:
+class ModelOutput(Viewable):
     r"""The saved steps of a quagmire3 model, read back onto an underworld3 mesh.
 
     Parameters
@@ -143,6 +145,17 @@ class ModelOutput:
         self.sp = None
         self.index = None
         self._variables = {}
+
+    def describe(self):
+        """The saved steps and fields, as a record in underworld3's form."""
+        times = sorted(self.times.values())
+        return record("model output", self.filename, "The saved steps of a quagmire3 model.",
+                      facts={"files": os.path.join(self.outputPath or ".", f"{self.filename}.*"),
+                             "steps": f"{len(self.steps)}: {self.steps[0]} to {self.steps[-1]}",
+                             "times": f"{times[0]:.6g} to {times[-1]:.6g}" if times else "not recorded",
+                             "fields": ", ".join(self.fields),
+                             "topography": self.topography_name,
+                             "loaded": "none" if self.index is None else f"step {self.index}"})
 
     def __repr__(self):
         return (f"ModelOutput('{self.filename}', {len(self.steps)} steps "
