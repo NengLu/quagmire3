@@ -128,7 +128,7 @@ class ErosionDeposition(Viewable):
         goSPL); stable with the explicit steps of :meth:`solve`.
         ``"nodal"``: ``sp.slope``, the gradient of the P1 topography averaged
         at the node (the original Quagmire); a centred slope that makes
-        explicit stream-power erosion unstable (examples/Benchmarks/B4, B5).
+        explicit stream-power erosion unstable (examples/2_Benchmarks_Analytic/B4, B5).
 
     Attributes
     ----------
@@ -314,7 +314,7 @@ class ErosionDepositionPrecipitation(ErosionDeposition):
         ``sp.slope``, the gradient magnitude of the P1 topography averaged at
         the node (the original Quagmire). With the explicit time stepping of
         :meth:`solve` the nodal slope is unstable for :math:`n \geq 1`, even
-        at half of :meth:`estimate_dt` (examples/Benchmarks/B4, B5).
+        at half of :meth:`estimate_dt` (examples/2_Benchmarks_Analytic/B4, B5).
 
     Attributes
     ----------

@@ -5,7 +5,7 @@
 **Sources.**
 
 - `src/quagmire3/flow.py`, formerly `surfaceprocessing.py` (`cumulative_flow`, `_cumulative_flow_ksp`, `_cumulative_flow_verbose`, `_rebuild_flow_routing`).
-- Benchmarks B6 (`examples/Benchmarks/B6-FlowSolver.py`), B7 (`B7-RebuildCost.py`) and NM1 (`examples/Benchmarks_NM/`).
+- Benchmarks P1 (`examples/6_Performance/P1-FlowSolver.py`), P2 (`P2-RebuildCost.py`) and C1 (`examples/4_LEM_Comparison/`).
 - `src/quagmire3/flow.py`: the exact block solve in flow order (hybrid IDA, §2.2).
 - `docs/figures/make_flow_solver_figures.py`, which makes every figure and timing in this note (serial, 2-core machine).
 - Background: `docs/IDA_vs_Quagmire.md`.
@@ -24,7 +24,7 @@ Every landscape model needs, at every node, the total of some quantity collected
 | water discharge | rainfall $P_i A_i$ | discharge $Q_i$ (m³/yr) |
 | sediment flux | eroded volume $E_i A_i$ | sediment flux $Q_{s,i}$ (m³/yr) |
 
-The rule is the same for all of them: **what a node passes on = what it receives from upstream + what it makes itself.** quagmire3 does this at least once after every height change (the drainage area), and the erosion models do it more often: one `ErosionDepositionPrecipitation` step makes 8 such calls (B6). So the speed of this one operation matters.
+The rule is the same for all of them: **what a node passes on = what it receives from upstream + what it makes itself.** quagmire3 does this at least once after every height change (the drainage area), and the erosion models do it more often: one `ErosionDepositionPrecipitation` step makes 8 such calls (P1). So the speed of this one operation matters.
 
 ### 1.2 Who sends water where: receivers and weights
 
@@ -184,7 +184,7 @@ $$
 \mathbf a^{(k)} = \sum_{n=0}^{k-1}\mathbf D^n\mathbf v ,
 $$
 
-which is exactly the cascade's running total. **The cascade is unpreconditioned Richardson iteration.** In quagmire3 the two take 221 and 220 iterations and agree to $10^{-16}$ (B6).
+which is exactly the cascade's running total. **The cascade is unpreconditioned Richardson iteration.** In quagmire3 the two take 221 and 220 iterations and agree to $10^{-16}$ (P1).
 
 This also says how to make it faster: use a better $\mathbf M$. The next simplest, Jacobi ($\mathbf M = \mathrm{diag}(\mathbf A)$), changes nothing here, because the diagonal of $\mathbf I - \mathbf D$ is all ones: $\mathbf M = \mathbf I$ again (Fig. 3).
 
@@ -247,7 +247,7 @@ Gaussian elimination adds row 1 to row 2 to remove the $-1$ at (2, 1), and that 
 
 Each dropped fill entry is a link "two hops away" that the preconditioner does not see; the outer Richardson iteration supplies it. So in practice:
 
-- **one receiver** on quagmire3's meshes (numbered roughly in rings): little fill, **1 iteration** on the cone, 15 on the B6 dome;
+- **one receiver** on quagmire3's meshes (numbered roughly in rings): little fill, **1 iteration** on the cone, 15 on the P1 dome;
 - **three receivers:** water splits and rejoins, much more fill is dropped, **39–51 iterations**;
 - in both cases far fewer than the cascade's $L$ = 200–400, and the count grows only slowly with resolution.
 
@@ -309,7 +309,7 @@ How to read it:
 
 - **Jacobi = no PC**, as predicted: the diagonal is all ones.
 - **ILU(0) wins over exact LU.** LU is exact (1 iteration) but its factorisation creates all the fill-in, and costs 3–6× more than a few cheap ILU(0) iterations (32 vs 5 ms, 336 vs 87 ms).
-- **The topological block solve is exact without fill-in**: one iteration, for any number of receivers. With one receiver on this ring-numbered cone ILU(0) is also exact in practice and its compiled solve is cheaper (5 vs 13 ms); with three receivers the topological solve is 7× faster (12.5 vs 87 ms), and on the B6 dome it wins with one receiver too (§2.5).
+- **The topological block solve is exact without fill-in**: one iteration, for any number of receivers. With one receiver on this ring-numbered cone ILU(0) is also exact in practice and its compiled solve is cheaper (5 vs 13 ms); with three receivers the topological solve is 7× faster (12.5 vs 87 ms), and on the P1 dome it wins with one receiver too (§2.5).
 - **Three receivers** need more iterations for every other method: the paths are longer in hops (360 vs 267) and ILU(0) drops more fill (40 vs 1).
 
 ![Fig. 3](figures/flow_convergence.png)
@@ -320,7 +320,7 @@ How to read it:
 - **Restarted GMRES without a preconditioner.** It stalls (§2.3).
 - **Preconditioned solves.** They converge in a handful of iterations.
 
-### 2.5 Benchmark B6: cascade vs KSP in quagmire3
+### 2.5 Benchmark P1: cascade vs KSP in quagmire3
 
 **Drainage area, cold start** (B1.2 dome; rerun 2026-11-29 with both block solves, 1 rank).
 
@@ -353,7 +353,7 @@ On 2 ranks: cascade 10.5 s, ILU(0) warm 4.4 s (the default there), topological w
 
 The warm start saves iterations: between steps most receivers do not change, so the previous answer is often already converged.
 
-![B6](../examples/Benchmarks/figures_benchmarks/B6_flow_solver_np1.png)
+![P1](../examples/6_Performance/figures/P1_flow_solver_np1.png)
 
 **Where the time went.** With the former rebuild, the KSP run took 29 s on the machine of 2026-11-24 (22.8 s on this one) and **90 % of it was outside the solver**, mostly in rebuilding the flow network after each height change. That is the subject of section 3; after its changes the same run takes 3.1–3.4 s, and the flow solves are about half of it.
 
@@ -373,7 +373,7 @@ The warm start saves iterations: between steps most receivers do not change, so 
 | Same result | reference | to $10^{-11}$ or better |
 | Analogues | Quagmire | IDA (Richardson et al. 2014), goSPL (FGMRES + bjacobi, warm start) |
 
-**goSPL for comparison** (NM6, `examples/Benchmarks_NM/`). goSPL solves the same equation the same way (FGMRES + block-Jacobi, warm start). On a 2.6k-node mesh its flow KSP is only 5 % of the run, while its priority-flood depression filling is 59 %. In both codes the accumulation solve is cheap; the expensive part is what surrounds it: sink routing in goSPL, the network rebuild in quagmire3 (§3).
+**goSPL for comparison** (C6, `examples/4_LEM_Comparison/`). goSPL solves the same equation the same way (FGMRES + block-Jacobi, warm start). On a 2.6k-node mesh its flow KSP is only 5 % of the run, while its priority-flood depression filling is 59 %. In both codes the accumulation solve is cheap; the expensive part is what surrounds it: sink routing in goSPL, the network rebuild in quagmire3 (§3).
 
 ### 2.7 How the quagmire3 KSP solver differs from IDA
 
@@ -388,7 +388,7 @@ The warm start saves iterations: between steps most receivers do not change, so 
 | **Use case** | Hydrology on a fixed DEM: a single solve per DEM; a warm start is suggested for landscape models | Landscape evolution coupled to underworld3: the network is rebuilt after every height change, and each quantity has its own warm start |
 | **Implementation** | Dedicated code with an explicit graph traversal | A standard PETSc KSP and preconditioner on quagmire3's $\mathbf D$; changeable through `quagmire3_flow_` options; falls back to the cascade if it fails |
 
-**What was done, and what is left.** Each rank's nodes are put in flow order (Kahn's algorithm by levels) and its block is solved by one sweep: IDA's local half (§3.4). In serial this takes the KSP to one iteration (B6: 15 → 1 with one receiver, 39 → 1 with three, at 126k nodes; 2–6× faster). In parallel it does not help: on 2 ranks rivers that run along a partition cut cross it again and again, so the exact block solve needs as many iterations as ILU(0) (B7: 8 and ~40), and each of its iterations is a numpy sweep, slower than PETSc's compiled ILU(0). `flow_pc="auto"` therefore uses it on one rank only. What IDA has beyond that is the *reduced system* over the boundary nodes, which avoids repeating full sweeps; it is not implemented. The flow order would also allow an implicit stream-power step (§3.4).
+**What was done, and what is left.** Each rank's nodes are put in flow order (Kahn's algorithm by levels) and its block is solved by one sweep: IDA's local half (§3.4). In serial this takes the KSP to one iteration (P1: 15 → 1 with one receiver, 39 → 1 with three, at 126k nodes; 2–6× faster). In parallel it does not help: on 2 ranks rivers that run along a partition cut cross it again and again, so the exact block solve needs as many iterations as ILU(0) (P2: 8 and ~40), and each of its iterations is a numpy sweep, slower than PETSc's compiled ILU(0). `flow_pc="auto"` therefore uses it on one rank only. What IDA has beyond that is the *reduced system* over the boundary nodes, which avoids repeating full sweeps; it is not implemented. The flow order would also allow an implicit stream-power step (§3.4).
 
 **Does it matter?** Less than the rebuild did. Before §3.4 the accumulation was about 8 % of a rebuild, against 45 % for writing the underworld3 mesh variables and 20 % for the receivers (§3.1). After it, the rebuild is 4–5× cheaper and the accumulation is about a third of what remains (§3.5).
 
@@ -454,7 +454,7 @@ What fastscapelib and Landlab spend on routing + accumulation at the same size (
    - For every receiver rank $k$ a new AIJ matrix is created, filled from CSR, transposed, copied, scaled by the weights and added into $\mathbf D$. The MatAXPY calls have different nonzero patterns, so they allocate.
    - The pattern of $\mathbf D$ changes only where receivers change, which is usually a small fraction of the nodes per step, but it is rebuilt entirely.
    - fastscapelib and Landlab store receivers as integer arrays and never form a matrix.
-4. **The accumulation itself (≈ 8 %).** This is already fast: B6 and §2. It includes forming $\mathbf I - \mathbf D$ and the ILU(0) factorisation, which are repeated whenever the network changes.
+4. **The accumulation itself (≈ 8 %).** This is already fast: P1 and §2. It includes forming $\mathbf I - \mathbf D$ and the ILU(0) factorisation, which are repeated whenever the network changes.
 5. **Slope and halo exchanges (≈ 15 %).**
    - The nodal gradient (einsum over triangles) and several `_sync` ghost updates (`localToGlobal`/`globalToLocal`) run every rebuild, even when the caller does not need them.
    - In FastScape the slope of the SPL is computed on the fly along the receiver edge.
@@ -481,7 +481,7 @@ What fastscapelib and Landlab spend on routing + accumulation at the same size (
 | Write MeshVariables straight into the PETSc local vector, bypassing the array callback; skip unchanged fields; `upstream_area` written on access | −150 to −190 ms | `_write_variable` (direct write, cached sub-DM), `upstream_area` / `slope` properties, `refresh_fields()`; `mask` written only when it changes; `_graph_values` of quagmire3's own fields served from cached graph arrays | writes 150–160 ms → 2 ms |
 | Cache neighbour distances; `argmax` instead of `lexsort` | −60 to −80 ms | `_build_node_graph` (`_nb_distance`, `_nb_tie`), `_build_down_neighbour_arrays` (N vectorised passes; receivers identical, ties included) | receivers 69 → 22 ms (N = 1), 79 → 43 ms (N = 3) |
 | Keep the CSR pattern and update values in place; build $\mathbf I-\mathbf D$ the same way | −10 to −20 ms (more for N = 3) | `_assemble_network`: one CSR assembly of $\mathbf D^T$ and of $\mathbf I-\mathbf D^T$, one transpose; values in place when the receivers are unchanged | matrices 20 → 15 ms (N = 1), 79 → 30 ms (N = 3) |
-| Order each rank's nodes topologically so the block solve is exact: "hybrid IDA" | KSP 1–2 iterations + cut crossings | `src/quagmire3/flow.py`, `flow_pc="topological"` (default on 1 rank) | KSP 15–39 → 1 iteration on the B6 dome; drainage area 78 → 34 ms (N = 3) |
+| Order each rank's nodes topologically so the block solve is exact: "hybrid IDA" | KSP 1–2 iterations + cut crossings | `src/quagmire3/flow.py`, `flow_pc="topological"` (default on 1 rank) | KSP 15–39 → 1 iteration on the P1 dome; drainage area 78 → 34 ms (N = 3) |
 | Compute the nodal slope only when a model asks for it | −25 ms | `slope` property; `ErosionDeposition(slope="downstream")`, the default, never asks | −20 ms per rebuild when unused |
 
 Every network is the same as before: the receivers equal a full sort and the downhill matrix equals the former per-receiver assembly, node by node and entry by entry, on 1–4 ranks (B7a, `tests/test_rebuild.py`). Drainage areas agree to $10^{-13}$.
@@ -490,11 +490,11 @@ Every network is the same as before: the receivers equal a full sort and the dow
 
 ### 3.5 Result
 
-![B7](../examples/Benchmarks/figures_benchmarks/B7_rebuild_cost_np1.png)
+![P2](../examples/6_Performance/figures/P2_rebuild_cost_np1.png)
 
-*Fig. 5. One rebuild before and after the changes (B7; serial, rough cone; "read fields" is the cost of then reading `upstream_area` and `slope`).*
+*Fig. 5. One rebuild before and after the changes (P2; serial, rough cone; "read fields" is the cost of then reading `upstream_area` and `slope`).*
 
-**Per height change** (B7 and `tests`-style timing runs; same machine for both; times vary by ±15 % between runs):
+**Per height change** (P2 and `tests`-style timing runs; same machine for both; times vary by ±15 % between runs):
 
 | | former rebuild | now | + reading `upstream_area` and `slope` |
 |---|---|---|---|

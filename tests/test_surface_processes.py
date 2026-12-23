@@ -152,8 +152,10 @@ def test_hillslope_diffusion_is_a_diffusion_solver():
     manual = uw.systems.Diffusion(sp_b.mesh, sp_b.topography, theta=0.5)
     manual.constitutive_model = uw.constitutive_models.DiffusionModel
     manual.constitutive_model.Parameters.diffusivity = 1.0e-2
-    # at the default 1e-4 the volume drifts ~1e-6 and the drift depends on the partition
-    hill.solver.tolerance = manual.tolerance = 1.0e-10
+    # HillslopeDiffusion defaults to 1e-8; underworld3's own default (1e-4) lets the volume drift
+    # ~1e-6 by an amount that depends on the partition (examples/3_Benchmarks_Numerical/N3, N4)
+    assert hill.solver.tolerance == pytest.approx(1.0e-8)
+    manual.tolerance = hill.solver.tolerance
     v0 = volume(sp_a)
     dt = hill.estimate_dt()
     for _ in range(5):

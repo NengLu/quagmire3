@@ -4,3 +4,12 @@ build/
 .meshes/
 .ipynb_checkpoints/
 .DS_Store
+
+# examples: model output and large inputs
+examples/**/output_*/
+examples/**/C6_work/
+examples/**/C7_work/
+examples/data/*
+!examples/data/README.md
+!examples/data/W1-ETOPO1-quagmire.tif
+examples/**/scaling_runs/

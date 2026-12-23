@@ -9,7 +9,7 @@ ground, road embankments without culverts, and water bodies such as coastal lago
 the fill was the cause.
 
 The four treatments below are in `src/quagmire3/flow.py`. The tutorial is
-`examples/Tutorial/Ex13-Depressions-and-Lagoons.ipynb`, and the figures come from
+`examples/1_Tutorials/T2.3-Depressions-and-Lagoons.ipynb`, and the figures come from
 `docs/figures/make_depression_figures.py`.
 
 | Method | Call | Changes heights? | Use it for |
@@ -142,7 +142,7 @@ area = sp.upstream_area                               # streams: area above a th
 - `test_flat_gradients_gather_the_flow_along_the_middle_of_a_flat`.
 - `test_breaching_cuts_an_embankment_where_the_valley_crosses_it`: the cut is made where the valley crosses, and a depth limit keeps the embankment.
 
-`examples/Tutorial/Ex13-Depressions-and-Lagoons.ipynb` is a coastal catchment with a road, a lagoon and a beach berm, treated five ways. Trunk distance from the creek bed across the plain:
+`examples/1_Tutorials/T2.3-Depressions-and-Lagoons.ipynb` is a coastal catchment with a road, a lagoon and a beach berm, treated five ways. Trunk distance from the creek bed across the plain:
 
 | Case | Distance |
 |---|---|

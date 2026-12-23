@@ -1,6 +1,6 @@
 # Slope-based rules in quagmire3: analysis of the benchmarks
 
-*CouplingQuagmire / quagmire3, 2026-11-16. Evidence: `examples/Benchmarks/` B1, B1.2, B3, B4 and B5. All numbers come from those scripts.*
+*CouplingQuagmire / quagmire3, 2026-11-16. Evidence: `examples/2_Benchmarks_Analytic/` B1, B1.2, B3, B4 and B5. All numbers come from those scripts.*
 
 ## The two choices
 
@@ -83,8 +83,8 @@ The steepest rule reduces the error constant; it does not change the order.
 **Consequences for existing work.**
 
 - Results of earlier notebooks will differ from their saved outputs:
-  - Tutorial Ex9–Ex12;
-  - WEx7;
+  - tutorials T3.5 and T1.4–T1.6;
+  - W7;
   - Australia-Monsoon-Landscapes;
   - the coupling examples.
 - In the coupling the receivers move slightly, and erosion now uses the bed slope. Absolute erosion rates change by tens of percent where channels are incised.

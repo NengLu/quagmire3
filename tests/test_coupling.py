@@ -1,6 +1,6 @@
 """Tests of the uw3 tectonics <-> surface-process coupling (quagmire3.coupling).
 
-Plan tests (see examples/Coupling/README.md):
+Plan tests (see examples/1_Tutorials/T4_Coupling/README.md):
 
 * transfer: the parallel S -> T interpolation is exact for linear fields in a
   box, converges on the sphere, and clamps points outside the surface;

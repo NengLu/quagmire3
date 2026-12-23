@@ -25,6 +25,8 @@ import re
 import numpy as np
 import underworld3 as uw
 
+from .._view import Viewable, record
+
 __all__ = ["write_output", "output_steps", "output_fields", "ModelOutput", "LEMRun"]
 
 

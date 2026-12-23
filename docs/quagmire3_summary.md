@@ -11,7 +11,7 @@ quagmire3 (`CouplingQuagmire/quagmire3/`) rebuilds Quagmire's flow-routing surfa
 Further reading:
 
 - `../README.md`: user guide.
-- `../examples/Benchmarks/README.md`: all benchmark tables.
+- `../examples/2_Benchmarks_Analytic/README.md`: all benchmark tables.
 - `Slope_rules_analysis.md`: the slope-rule analysis.
 - `IDA_vs_Quagmire.md`: the flow-solver analysis.
 
@@ -45,7 +45,7 @@ Three choices changed in quagmire3. The defaults are now slope-based and the new
 |---|---|---|---|
 | Receivers | `neighbour_rule="height"`: the $N$ **lowest** neighbours | `"slope"`: the $N$ **steepest** (drop / edge length) | B1, B1.2, B3, B5 |
 | Slope in stream power | `slope="nodal"`: `sp.slope`, centred P1 gradient | `"downstream"`: drop to the steepest receiver / distance (upwind bed slope) | B4, B5 |
-| Solving $(\mathbf I-\mathbf D)\mathbf a=\mathbf v$ | `flow_solver="cascade"`: $\sum_n \mathbf D^n\mathbf v$, one mat-vec per hop of the longest river | `"ksp"`: PETSc Richardson + block Jacobi, warm-started (IDA, Richardson et al. 2014); the block solve is an exact flow-order sweep on one rank, ILU(0) on several (`flow_pc="auto"`) | B6, B7 |
+| Solving $(\mathbf I-\mathbf D)\mathbf a=\mathbf v$ | `flow_solver="cascade"`: $\sum_n \mathbf D^n\mathbf v$, one mat-vec per hop of the longest river | `"ksp"`: PETSc Richardson + block Jacobi, warm-started (IDA, Richardson et al. 2014); the block solve is an exact flow-order sweep on one rank, ILU(0) on several (`flow_pc="auto"`) | P1, P2 |
 
 To reproduce Quagmire exactly:
 
@@ -74,7 +74,7 @@ Stream power advects the topography upstream, like a kinematic wave. The nodal s
 
 In incised channels the nodal slope also measures the valley walls rather than the bed: about twice the bed slope at steady state.
 
-![B5](figures/figures_benchmarks/B5_slope_choices.png)
+![B5](../examples/2_Benchmarks_Analytic/figures/B5_slope_choices.png)
 
 *B5: slope estimates (5a), stability of explicit stream power against the Courant number (5b), and the steady-state slope–area law (5c).*
 
@@ -83,7 +83,7 @@ In incised channels the nodal slope also measures the valley walls rather than t
 
 ---
 
-## 2. Benchmarks against analytic solutions (`examples/Benchmarks/`)
+## 2. Benchmarks against analytic solutions (`examples/2_Benchmarks_Analytic/`)
 
 | | Algorithm tested | Analytic reference | Key result |
 |---|---|---|---|
@@ -93,20 +93,20 @@ In incised channels the nodal slope also measures the valley walls rather than t
 | **B3** | catchment delineation | straight ridges; Voronoi cells | misclassified area 1.36 % → **0.43 %**, 0.52 % → **0.17 %** (lowest → steepest) |
 | **B4** | slope, diffusion, stream power, deposition | $\lvert\nabla h\rvert=2r$; sine decay; $h=U\min(t,x/K)$; slope–area law; $D/E=G/(1+G)$ | BDF2 order 2.02 after the `sp.diffuse` fix; downstream slope stable (order 0.96); law to 1e-4; $D/E$ to 1e-15 |
 | **B5** | slope and receiver choices | as above | nodal slope unstable at every Courant number; downstream stable to C = 1 |
-| **B6** | flow solver | KSP vs cascade (same equations) | agree to ≤1e-11; 4–30× faster per solve; one KSP iteration with the topological block solve (1 rank) |
-| **B7** | network rebuild | former implementation (same receivers and matrix) | identical networks; rebuild 3.5–5× cheaper (1 rank), 2–2.5× (2 ranks); 100 kyr B6 run 22.8 s → 3.1 s |
+| **P1** | flow solver | KSP vs cascade (same equations) | agree to ≤1e-11; 4–30× faster per solve; one KSP iteration with the topological block solve (1 rank) |
+| **P2** | network rebuild | former implementation (same receivers and matrix) | identical networks; rebuild 3.5–5× cheaper (1 rank), 2–2.5× (2 ranks); 100 kyr P1 run 22.8 s → 3.1 s |
 
 ### 2.1 Flow accumulation and neighbours (B1, B1.2)
 
-![B1 cumulative flux](figures/figures_benchmarks/B1_cumulative_flux.png)
+![B1 cumulative flux](../examples/2_Benchmarks_Analytic/figures/B1_cumulative_flux.png)
 
 *B1: cumulative flux across a contour against the analytic one, for the plane, cone and bowl.*
 
-![B1.2 sombrero](figures/figures_benchmarks/B1.2_sombrero_neighbours.png)
+![B1.2 sombrero](../examples/2_Benchmarks_Analytic/figures/B1.2_sombrero_neighbours.png)
 
 *B1.2: Quagmire's crenulated sombrero with 1, 2 and 3 receivers. Top: upstream area by catchment. Bottom: the share of each node's water leaving through five rim sectors ("fuzzy catchments").*
 
-![B1.2 landscape](figures/figures_benchmarks/B1.2_landscape_neighbours.png)
+![B1.2 landscape](../examples/2_Benchmarks_Analytic/figures/B1.2_landscape_neighbours.png)
 
 *B1.2: 100 kyr of stream-power erosion of a dome (goSPL-style comparison). (a) relief; (b) flow accumulation at 20 and 50 kyr; (c) erosion.*
 
@@ -115,7 +115,7 @@ In incised channels the nodal slope also measures the valley walls rather than t
 
 ### 2.2 Water fill and catchments (B2, B3)
 
-![B2 lakes](figures/figures_benchmarks/B2_lakes.png)
+![B2 lakes](../examples/2_Benchmarks_Analytic/figures/B2_lakes.png)
 
 *B2: swamp-filled lakes against the analytic spill level (black contour). Sections show that patch fill leaves the pit.*
 
@@ -124,13 +124,13 @@ In incised channels the nodal slope also measures the valley walls rather than t
 | A: pit on a slope | 7e-7 | 0.4 % | < 0.1 % |
 | B: breached crater | 5e-4 | 0.0 % | 0.1 % |
 
-![B3 catchments](figures/figures_benchmarks/B3_catchments.png)
+![B3 catchments](../examples/2_Benchmarks_Analytic/figures/B3_catchments.png)
 
 *B3: catchment labels against the analytic divides (dashed). Misclassified nodes are circled.*
 
 ### 2.3 Surface processes (B4)
 
-![B4](figures/figures_benchmarks/B4_surface_processes.png)
+![B4](../examples/2_Benchmarks_Analytic/figures/B4_surface_processes.png)
 
 | Test | Result |
 |---|---|
@@ -140,9 +140,9 @@ In incised channels the nodal slope also measures the valley walls rather than t
 | steady state, $m = 1/2$ | slope–area law to 1e-4 (downstream); nodal unstable in ~15 steps |
 | Yuan deposition | $D/E = G/(1+G)$ to 1e-15 |
 
-### 2.4 Flow solver (B6)
+### 2.4 Flow solver (P1)
 
-![B6](figures/figures_benchmarks/B6_flow_solver_np1.png)
+![P1](../examples/6_Performance/figures/P1_flow_solver_np1.png)
 
 **Drainage area, one receiver, 1 rank:**
 
@@ -153,7 +153,7 @@ In incised channels the nodal slope also measures the valley walls rather than t
 | 126,294 | 218 | 15 | 254 ms | 31 ms |
 | 257,612 | 319 | 22 | 835 ms | 97 ms |
 
-With three receivers ILU(0) needs 25–51 iterations; the exact flow-order block solve (default on one rank since 2026-11-29) needs 1 at every size: 17 ms instead of 74 ms at 126k nodes (B6, rerun 2026-11-29).
+With three receivers ILU(0) needs 25–51 iterations; the exact flow-order block solve (default on one rank since 2026-11-29) needs 1 at every size: 17 ms instead of 74 ms at 126k nodes (P1, rerun 2026-11-29).
 
 **100 kyr landscape run, 31,731 nodes.**
 
@@ -161,13 +161,13 @@ With three receivers ILU(0) needs 25–51 iterations; the exact flow-order block
 |---|---|---|
 | 1 rank: cascade → KSP (2026-11-18, former rebuild) | 18.3 s → 2.8 s | 44.8 s → 29.0 s |
 | 2 ranks: cascade → KSP (2026-11-18, former rebuild) | 9.1 s → 1.7 s | 23.8 s → 15.6 s |
-| 1 rank, after the rebuild changes (2026-11-29, B7) | 1.8 s | 3.1–3.4 s (22.8 s with the former rebuild on the same machine) |
+| 1 rank, after the rebuild changes (2026-11-29, P2) | 1.8 s | 3.1–3.4 s (22.8 s with the former rebuild on the same machine) |
 
 The heights are identical to 1e-12 m.
 
-### 2.5 Network rebuild (B7)
+### 2.5 Network rebuild (P2)
 
-![B7](figures/figures_benchmarks/B7_rebuild_cost_np1.png)
+![P2](../examples/6_Performance/figures/P2_rebuild_cost_np1.png)
 
 The changes listed in `docs/Flow_solver_KSP_vs_cascade.md` §3.4: direct writes into the MeshVariables' PETSc vectors, cached neighbour distances and `argmax` receivers, one CSR assembly of the downhill matrix (in place when the receivers are unchanged), the exact block solve, and `upstream_area` / `slope` filled when read. The networks are identical to before.
 
@@ -183,12 +183,12 @@ The changes listed in `docs/Flow_solver_KSP_vs_cascade.md` §3.4: direct writes 
 
 | Folder | Content | Status |
 |---|---|---|
-| `examples/Tutorial/` | Quagmire Ex2–Ex9: topography meshes; upstream integrals; multiple downhill pathways; pit filling; catchments; linear and non-linear diffusion; erosion–deposition; landscape evolution | ported; Ex7a now implements the non-linear model it describes; Ex8 ξ–q law corrected |
-| | **new** Ex10–Ex12: a made-up planet and the Earth (ETOPO1) on `SphericalManifold` and on a `SphericalShell` surface | new |
-| `examples/WorkedExamples/` | Quagmire WEx1–WEx7: NZ, Australia, Tasmania (9″ GA DEM, about 1.2 M points), catchments in 3 projections, global models, spherical Australia, stored meshes, diffusion | all 12 run as scripts at reduced size |
-| `examples/WIP/` | `ErosionDepositionPrecipitation`: Ex8P tutorial; Australia monsoon landscapes | new |
-| `examples/Coupling/` | uw3 Stokes + quagmire3: 3-D box (Ex1) and spherical shell (Ex2), sticky air | new |
-| `examples/Benchmarks/` | B1–B7 above | new |
+| `examples/1_Tutorials/` (T1–T3, T5) | Quagmire Ex2–Ex9, regrouped as T1.1–T3.5: topography meshes; upstream integrals; multiple downhill pathways; pit filling; catchments; linear and non-linear diffusion; erosion–deposition; landscape evolution | ported; T3.2 (Ex7a) now implements the non-linear model it describes; T3.3 (Ex8) ξ–q law corrected |
+| | **new** T1.4–T1.6 (Ex10–Ex12): a made-up planet and the Earth (ETOPO1) on `SphericalManifold` and on a `SphericalShell` surface | new |
+| `examples/5_WorkedExamples/` | Quagmire W1–W7: NZ, Australia, Tasmania (9″ GA DEM, about 1.2 M points), catchments in 3 projections, global models, spherical Australia, stored meshes, diffusion | all 12 run as scripts at reduced size |
+| `examples/WIP/` | `ErosionDepositionPrecipitation`: Australia monsoon landscapes (the Ex8P tutorial is now T3.4) | new |
+| `examples/1_Tutorials/T4_Coupling/` | uw3 Stokes + quagmire3: 3-D box (T4.1) and spherical shell (T4.2), sticky air | new |
+| `examples/2_Benchmarks_Analytic/`, `3_Benchmarks_Numerical/`, `6_Performance/` | B1–B5, N1–N5, P1–P3 | new |
 
 **Monsoon study** (`WIP/Australia-Monsoon-Landscapes`, run with the old nodal/height rules):
 
@@ -198,7 +198,7 @@ The changes listed in `docs/Flow_solver_KSP_vs_cascade.md` §3.4: direct writes 
 
 *Coupling Ex1: surface change of the 3-D box coupled with quagmire3 (uplift over a buoyant body, erosion and deposition).*
 
-*Coupling Ex2: final surface on the spherical shell, with sea level as base level.*
+*Coupling T4.2: final surface on the spherical shell, with sea level as base level.*
 
 
 ## 4. Tests
@@ -217,13 +217,13 @@ The changes listed in `docs/Flow_solver_KSP_vs_cascade.md` §3.4: direct writes 
 | Problem | Effect | quagmire3 |
 |---|---|---|
 | wrong neighbours on every convex-hull node (`construct_natural_neighbour_cloud`) | outflow moved from 10 to 22 nodes; max upstream area changed by 27–55 % (Ex2) | edges from the DMPlex |
-| `low_points_swamp_fill` starts the fill at 0 | lifts every node below 0 (the sea) to 0; WEx1b never converged | starts from −∞ |
+| `low_points_swamp_fill` starts the fill at 0 | lifts every node below 0 (the sea) to 0; W1b never converged | starts from −∞ |
 | `cumulative_flow` never stops on a zero input; flood fill uses an undefined `i`; patch fill divides by zero; `_uphill_smoothing` returns a Vec | crashes or hangs | fixed |
 | `time_integration` omits the efficiency and does not rebuild the network at the half step | wrong erosion | fixed |
 | local-equilibrium deposition `∫up ε dA` (a rate times an area) | not mass conserving | ported unchanged, flagged |
 | lowest-neighbour receivers | zig-zag and spiral flow paths, divides misplaced (§1.3) | steepest-neighbour default |
 | centred nodal slope in explicit stream power | unstable (B4, B5) | downstream-slope default |
-| cascade flow accumulation | iterations grow with the longest river | KSP default (B6); exact flow-order block solve (B6, B7) |
+| cascade flow accumulation | iterations grow with the longest river | KSP default (P1); exact flow-order block solve (P1, P2) |
 | uw3 `Diffusion` restarts from its stored history | erosion between solves silently undone in every LEM loop | `sp.diffuse`; BDF2 kept second order |
 
 **Open items.**

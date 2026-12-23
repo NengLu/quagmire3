@@ -17,7 +17,7 @@ for the diffusivity :math:`\kappa`:
                 :math:`(S/S_c)^2` capped at ``max_ratio`` (Roering et al. 1999)
 ``"threshold"`` :math:`\kappa = \kappa_0 + \tfrac12 \kappa_1 \big[1 + \tanh\big((S - S_c)/w\big)\big]`,
                 a smooth switch to fast transport above the critical slope
-                (examples/Tutorial Ex7a)
+                (examples/1_Tutorials/T3_SurfaceProcesses/T3.2)
 ==============  ==============================================================================
 
 or any sympy expression passed as ``diffusivity`` (it may use :attr:`HillslopeDiffusion.S`).
@@ -58,9 +58,21 @@ class HillslopeDiffusion(Viewable):
     max_ratio : float
         Cap on :math:`(S/S_c)^2` in the ``"nonlinear"`` law (keeps :math:`\kappa` finite).
     theta : float
-        Time-stepping weight of the solver (0.5: Crank–Nicolson).
+        Passed to ``uw.systems.Diffusion``. Its current result does not depend on ``theta``:
+        ``order=1`` is backward Euler whatever ``theta`` is
+        (``examples/3_Benchmarks_Numerical/N2``).
     order : int
-        Order of the solver's time derivative.
+        Order of the solver's time derivative: 1 (backward Euler, first order in time) or
+        2 (BDF2, second order).
+    tolerance : float, default 1e-8
+        Relative tolerance of the solver (``solver.tolerance``). With closed boundaries creep
+        conserves volume only as far as the solve converges: underworld3's default (1e-4)
+        lets the volume drift by about 5e-6 of itself in the first step, by an amount that
+        depends on the partition, and the flow network amplifies that partition dependence
+        into different landscapes on different numbers of ranks. 1e-8 brings the drift to
+        about 1e-11 (``examples/3_Benchmarks_Numerical/N3``, ``N4``); the solve is a few Krylov
+        iterations, so the cost is small. Use 1e-10 for runs that must agree to round-off
+        across rank counts.
 
     Attributes
     ----------
@@ -83,7 +95,7 @@ class HillslopeDiffusion(Viewable):
     _instances = {}
 
     def __init__(self, sp, diffusivity=1.0, law="linear", critical_slope=1.0, kappa_1=1.0, width=0.05,
-                 max_ratio=0.99, theta=0.5, order=1):
+                 max_ratio=0.99, theta=0.5, order=1, tolerance=1.0e-8):
         if law not in ("linear", "nonlinear", "threshold", None):
             raise ValueError(f"law must be 'linear', 'nonlinear', 'threshold' or None, got {law!r}")
         self.sp = sp
@@ -121,6 +133,7 @@ class HillslopeDiffusion(Viewable):
         self.solver = uw.systems.Diffusion(mesh, sp.topography, theta=theta, order=order)
         self.solver.constitutive_model = uw.constitutive_models.DiffusionModel
         self.solver.constitutive_model.Parameters.diffusivity = self.diffusivity_fn
+        self.solver.tolerance = float(tolerance)
 
     _LAWS = {"linear": "linear (Culling 1960)", "nonlinear": "nonlinear (Roering et al. 1999)",
              "threshold": "threshold: a smooth switch above the critical slope", None: "given as an expression"}
@@ -142,7 +155,7 @@ class HillslopeDiffusion(Viewable):
         return {"kind": "surface process", "name": type(self).__name__,
                 "summary": "Hillslope creep of the topography.",
                 "facts": {"law": self._LAWS[self.law],
-                          "solver": f"underworld3.systems.Diffusion (theta = {self.theta}, order = {self.order})",
+                          "solver": f"underworld3.systems.Diffusion (order = {self.order}, tolerance = {self.solver.tolerance:g})",
                           "values": "model units"},
                 "forms": {"topography": form(r"\frac{\partial h}{\partial t}", r"\nabla \cdot (\kappa \nabla h)",
                                              "dh/dt = div(kappa grad h)"),

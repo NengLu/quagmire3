@@ -315,7 +315,7 @@ class Quagmire(Viewable):
         neighbours, as in the original Quagmire; on an unstructured mesh a
         longer edge can win over the steepest direction, so flow paths
         zig-zag, spiral on ring meshes and misplace divides
-        (examples/Benchmarks/B1, B1.2, B3, B5). Pass ``"height"`` to reproduce
+        (examples/2_Benchmarks_Analytic/B1, B1.2, B3, B5). Pass ``"height"`` to reproduce
         Quagmire.
     verbose : bool, default=False
         Report timings of each rebuild.
@@ -326,7 +326,7 @@ class Quagmire(Viewable):
         previous result of the same quantity; falls back to the cascade if it
         does not converge. ``"cascade"``: Quagmire's series
         :math:`\sum_n \mathbf D^n \mathbf v`, one mat-vec per hop of the longest
-        flow path. Same result (examples/Benchmarks/B6, docs/IDA_vs_Quagmire.md).
+        flow path. Same result (examples/6_Performance/P1, docs/IDA_vs_Quagmire.md).
         The KSP can be tuned with PETSc options under the prefix ``quagmire3_flow_``
         (e.g. ``-quagmire3_flow_ksp_type gmres``; ``-uwsp_flow_...`` before 2026-12-17). Set ``sp.flow_warm_start = False``
         to start every solve from zero; ``sp.flow_stats`` counts solves,
@@ -340,7 +340,7 @@ class Quagmire(Viewable):
         default; 1-50 iterations in serial). ``"auto"``: ``"topological"`` on one
         rank, ``"ilu"`` on several, where rivers that zig-zag along partition
         cuts set the iterations of both and ILU(0)'s compiled application is
-        cheaper than the numpy sweep (examples/Benchmarks/B6, B7).
+        cheaper than the numpy sweep (examples/6_Performance/P1, P2).
 
     Notes
     -----
@@ -883,7 +883,7 @@ class Quagmire(Viewable):
         # solves is a jump in the field, not part of its time derivative.
         # For a linear flux the shifted flux history is exact. Overwriting all
         # levels (initialise_history) would reduce BDF2 to a stalled first-
-        # order scheme (examples/Benchmarks/B4).
+        # order scheme (examples/2_Benchmarks_Analytic/B4).
         for history in (solver.DuDt, solver.DFDt):
             if history is None:
                 continue
@@ -1764,12 +1764,12 @@ class Quagmire(Viewable):
             ``"weighted"``: :math:`S_i = \sum_k w_{ik} s_{ik}` with the routing
             weights ``down_weights``; with several receivers this averages in
             gentler directions and is biased low by 20-30 %
-            (examples/Benchmarks/B5).
+            (examples/2_Benchmarks_Analytic/B5).
 
         Unlike the nodal slope (``slope``, the gradient of the P1 field averaged
         at the node, a centred difference that includes the valley walls), it
         depends only on the node and its receivers. That makes explicit
-        stream-power erosion stable (examples/Benchmarks/B4, B5), and its steady
+        stream-power erosion stable (examples/2_Benchmarks_Analytic/B4, B5), and its steady
         state is that of the flow network. It is a directional slope, so it is
         smaller than :math:`|\nabla h|` by the cosine of the angle between the
         receiver edge and the gradient (a few percent with

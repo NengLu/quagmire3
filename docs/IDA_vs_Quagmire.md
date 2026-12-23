@@ -103,13 +103,13 @@ This is modest, as IDA found during the early, fast-changing stage of a run. The
 - **Gain.** On this mesh: 220 → 14–17 iterations and about 10× less time, with no change in the result.
 - **Next step: hybrid IDA.** Order each partition's nodes by flow (a topological sort) so the local factor is exact. Only rivers that cross partition boundaries then need iterations. *Done on one rank (2026-11-29), see below.*
 
-**Implemented (2026-11-18), benchmark B6.** `Quagmire(..., flow_solver="ksp")` is now the default; `"cascade"` keeps Quagmire's loop.
+**Implemented (2026-11-18), benchmark P1.** `Quagmire(..., flow_solver="ksp")` is now the default; `"cascade"` keeps Quagmire's loop.
 
 - **The solver.** `cumulative_flow` solves $(\mathbf I - \mathbf D)\mathbf a = \mathbf v$ with Richardson + block-Jacobi ILU(0). PETSc options under the prefix `quagmire3_flow_` override it.
 - **Warm starts.** Each quantity is warm-started under its own key: drainage area, each upstream integral, and the discharge and sediment flux of each erosion model. `sp.flow_warm_start = False` turns this off.
 - **Fallback.** If the solve does not converge, it falls back to the cascade; `sp.flow_stats` counts the fallbacks.
 
-B6 results:
+P1 results:
 
 | | 1 rank | 2 ranks |
 |---|---|---|
@@ -122,9 +122,9 @@ The landscape is the same to $10^{-12}$ m.
 
 Building $\mathbf I - \mathbf D$ with MatShift was the first version. It inserts a diagonal into a matrix without one, and was very slow in parallel; it was then built by MatAXPY onto a preallocated identity, and since 2026-11-29 $\mathbf I - \mathbf D^T$ is assembled directly from CSR with the network and transposed.
 
-**Hybrid IDA, local half (2026-11-29), benchmarks B6 and B7.** `Quagmire(..., flow_pc=...)` chooses the block solve: `"topological"` sorts each rank's nodes into flow levels (Kahn's algorithm) and solves its block exactly by one sweep (`src/quagmire3/flow.py`, a PETSc Python preconditioner); `"ilu"` is ILU(0) as above; `"auto"` (default) uses the first on one rank and the second on several.
+**Hybrid IDA, local half (2026-11-29), benchmarks P1 and P2.** `Quagmire(..., flow_pc=...)` chooses the block solve: `"topological"` sorts each rank's nodes into flow levels (Kahn's algorithm) and solves its block exactly by one sweep (`src/quagmire3/flow.py`, a PETSc Python preconditioner); `"ilu"` is ILU(0) as above; `"auto"` (default) uses the first on one rank and the second on several.
 
-| B6 dome, drainage area, 1 rank | ILU(0) | topological |
+| P1 dome, drainage area, 1 rank | ILU(0) | topological |
 |---|---|---|
 | 126k nodes, one receiver | 15 iterations, 26 ms | 1 iteration, 15 ms |
 | 258k nodes, one receiver | 22 iterations, 76 ms | 1 iteration, 32 ms |
