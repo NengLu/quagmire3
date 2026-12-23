@@ -1,6 +1,6 @@
 # uwsp removed: everything is quagmire3 (2026-12-17, second change of the day)
 
-This follows `quagmire3_restructure_2026-12-17.md`. That change kept `uwsp` as a deprecated alias; this one
+This follows `2026-12-17-quagmire3_restructure.md`. That change kept `uwsp` as a deprecated alias; this one
 removes it. Imports, folders, file names, text, labels and the PETSc option prefix now all say `quagmire3`.
 No code logic changed.
 

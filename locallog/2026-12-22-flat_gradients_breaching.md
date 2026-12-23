@@ -1,6 +1,6 @@
 # Flat gradients and breaching (2026-12-22)
 
-Follows `depression_routing_lagoons_2026-12-22.md`: the two remaining suggestions of
+Follows `2026-12-22-depression_routing_lagoons.md`: the two remaining suggestions of
 `Claude outputs/groundwater/QGIS_vs_quagmire3_streams.md`.
 
 ## Changes (`src/quagmire3/flow.py`)
