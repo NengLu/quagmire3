@@ -90,6 +90,23 @@ def test_deposition_conserves_sediment(dome, G):
     assert eroded == pytest.approx(deposited + ed.sediment_to_outflow(), rel=1e-6)
 
 
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_sediment_to_outflow_with_a_moving_coast(sign):
+    mesh = uw.meshing.UnstructuredSimplexBox(minCoords=(0.0, 0.0), maxCoords=(1.0, 0.5), cellSize=0.03)
+    sp = Quagmire(mesh, downhill_neighbours=2, outflow_boundaries=[], base_level=0.0)
+    x, y = mesh.X
+    sp.set_topography(0.2 * x - 0.06 + 0.003 * sympy.sin(13 * y) * sympy.sin(7 * x))
+    ed = ErosionDepositionPrecipitation(sp, precipitation=1.0, d=0.0, erodibility=0.05, G=1.0)
+    dt = 0.5 * ed.estimate_dt()
+    ed.uplift = sign * 0.004 / dt                  # move the coast by about two thirds of a cell
+    ed.solve(timestep=dt)
+
+    # With no inland pits, everything removed at the midpoint must reach the sea.
+    net = sp._graph_values(ed.erosion_rate) - sp._graph_values(ed.deposition_rate)
+    removed = gsum((sp.area * net)[sp._owned])
+    assert ed.sediment_to_outflow() == pytest.approx(removed, rel=1e-6)
+
+
 @pytest.mark.parametrize("G", [0.5, 2.0])
 def test_yuan_deposition_ratio_on_a_plane(G):
     x, y = hex_points(1.0, 1.0, 0.05, jitter=0.5)

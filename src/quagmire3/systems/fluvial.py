@@ -371,6 +371,7 @@ class ErosionDepositionPrecipitation(ErosionDeposition):
         self.erosion_rate = variable("E_P", r"E")
         self.deposition_rate = variable("D_P", r"D")
         self.sediment_flux = variable("Q_s", r"Q_s")
+        self._local_sediment_outflow = 0.0
 
     # ------------------------------------------------------------------ inputs
 
@@ -509,6 +510,8 @@ class ErosionDepositionPrecipitation(ErosionDeposition):
         sp._write_variable(self.erosion_rate, erosion)
         sp._write_variable(self.deposition_rate, deposition)
         sp._write_variable(self.sediment_flux, sediment)
+        # The coast can move between the midpoint rate calculation and the end of the step.
+        self._local_sediment_outflow = float(np.sum(sediment[sp.outflow_points]))
         return erosion, deposition
 
     def uplift_rate(self):
@@ -521,10 +524,12 @@ class ErosionDepositionPrecipitation(ErosionDeposition):
         return self.uplift_rate() + deposition - erosion
 
     def sediment_to_outflow(self):
-        """Year-mean sediment flux leaving the surface through the outflow nodes (summed over ranks)."""
-        sp = self.sp
-        outflow = sp.identify_outflow_points()
-        local = float(np.sum(self.sediment_flux.array[outflow, 0, 0]))
+        """Year-mean sediment flux through the outflow nodes of the last rate calculation.
+
+        Immediately after :meth:`solve`, this is the export at the midpoint of the last step.
+        Call :meth:`update_rates` to evaluate the export on the new topography.
+        """
+        local = self._local_sediment_outflow
         return uw.mpi.comm.allreduce(local) if uw.mpi.size > 1 else local
 
     def solve(self, timestep, steps=1):
