@@ -1258,7 +1258,9 @@ class Quagmire(Viewable):
         same = bool(self.dm.getComm().tompi4py().allreduce(same, op=MPI.LAND))
         self._assemble_network(receivers, values, reuse=same)
         self._receivers = receivers
-        self._levels_receivers_same = same
+        if not same:
+            # Several network rebuilds can occur between topological solves.
+            self._levels = None
         self.flow_stats["pattern_reused"] = self.flow_stats.get("pattern_reused", 0) + int(same)
         self._report("matrices", t)
 
@@ -1324,9 +1326,8 @@ class Quagmire(Viewable):
     def _flow_levels(self):
         """This rank's block of the flow graph in topological order, and its edge weights."""
         if self._levels_version != self._network_version:
-            receivers = [self.down_neighbour[k + 1] for k in range(self._downhill_neighbours)]
-            if self._levels is None or not getattr(self, "_levels_receivers_same", False):
-                self._levels = FlowLevels(receivers, self._owned_mask)
+            if self._levels is None:
+                self._levels = FlowLevels(self._receivers, self._owned_mask)
             self._level_weights = self._levels.weights(self.down_weights)
             self._levels_version = self._network_version
         return self._levels, self._level_weights

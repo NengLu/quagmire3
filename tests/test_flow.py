@@ -195,6 +195,23 @@ def test_flow_solvers_agree(N):
     assert sp.flow_stats["fallbacks"] == 0
 
 
+def test_flow_levels_after_two_cascade_rebuilds():
+    mesh = uw.meshing.UnstructuredSimplexBox(minCoords=(0.0, 0.0), maxCoords=(1.0, 1.0), cellSize=DX)
+    sp = Quagmire(mesh, flow_solver="cascade", flow_pc="topological")
+    x, y = mesh.X
+    sp.set_topography(x)
+    sp.cumulative_flow(sp.area, method="ksp")       # cache the levels for x
+
+    sp.set_topography(y)                           # change receivers without using the levels
+    sp.set_topography(2 * y)                       # reuse the receivers of y
+    area, its = sp.cumulative_flow(sp.area, method="ksp", return_iterations=True)
+    assert sp.flow_stats["fallbacks"] == 0
+    assert its == 1 or uw.mpi.size > 1
+    expected = sp.cumulative_flow(sp.area, method="cascade")
+    o = sp._owned
+    assert gmax(np.abs(area[o] - expected[o])) < 1e-7 * gmax(np.abs(expected[o]))
+
+
 def test_flow_levels_of_a_known_network():
     # 0, 1 -> 2 -> 3 -> 4 (sink), 5 -> 3
     levels = FlowLevels(np.array([[2, 2, 3, 4, 4, 3]]), np.ones(6, dtype=bool))
